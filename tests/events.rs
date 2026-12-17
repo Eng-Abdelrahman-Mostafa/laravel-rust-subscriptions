@@ -23,10 +23,7 @@ async fn listeners_receive_each_event_once() {
     use futures::FutureExt as _;
 
     for backend in common::backends() {
-        let connection_name = match backend {
-            common::Backend::Sqlite => "sqlite",
-            common::Backend::Postgres => "pgsql",
-        };
+        let connection_name = backend.connection();
         let mut config = common::config();
         config.realm = Realm::Named(connection_name.to_owned());
         let (app, database) = common::app_with(backend, "events", config.clone(), |builder| {

@@ -75,8 +75,24 @@ subscriptions = { package = "laravel-rust-subscriptions", version = "0.1", featu
 
 Register the provider. It adds the service, the migrations and the console commands:
 
-```rust
+```rust,no_run
 use subscriptions::provider::SubscriptionsServiceProvider;
+# use subscriptions::model::Invoice;
+# use subscriptions::period::Window;
+# use subscriptions::{ChargeOutcome, Subscriber};
+# struct MyGateway;
+# impl MyGateway { fn new() -> Self { MyGateway } }
+# #[async_trait::async_trait]
+# impl subscriptions::service::PaymentGateway for MyGateway {
+#     async fn charge(&self, _: &Invoice) -> subscriptions::Result<ChargeOutcome> {
+#         Ok(ChargeOutcome::Pending { url: None })
+#     }
+# }
+# struct ActiveStudents;
+# #[async_trait::async_trait]
+# impl subscriptions::service::Meter for ActiveStudents {
+#     async fn measure(&self, _: &Subscriber, _: &Window) -> subscriptions::Result<i64> { Ok(0) }
+# }
 
 laravel::Application::configure()
     .with_providers(|providers| {
@@ -86,14 +102,17 @@ laravel::Application::configure()
                 .meter("active_students", ActiveStudents)
         }));
     })
+#   ;
 ```
 
 Then run `migrate`. The tables are prefixed `subs_` by default.
 
 Schedule the job in your application. The package doesn't schedule anything by itself:
 
-```rust
+```rust,no_run
+# laravel::Application::configure().with_schedule(|schedule, _| {
 schedule.command("subscriptions:process").hourly();
+# });
 ```
 
 ### Configuration
@@ -124,11 +143,12 @@ Other settings are fields of `SubscriptionsConfig`, which you set in code:
 
 ## Quick start
 
-```rust
+```rust,no_run
 use subscriptions::model::*;
 use subscriptions::subscribing::{PaymentDetails, SubscribeOptions};
 use subscriptions::{Subscriber, Subscriptions};
 
+# async fn example() -> subscriptions::Result<()> {
 let subs = Subscriptions::current().await?;
 
 // Features.
@@ -153,6 +173,8 @@ assert_eq!(subs.remaining(&tenant, "students").await?, Some(500));
 
 // Later: the payment webhook converts the trial in place (idempotent on the reference).
 subs.subscribe(&tenant, "pro", SubscribeOptions::new().paid(PaymentDetails::new("txn_123"))).await?;
+# Ok(())
+# }
 ```
 
 ## Features
@@ -161,7 +183,8 @@ subs.subscribe(&tenant, "pro", SubscribeOptions::new().paid(PaymentDetails::new(
 
 A subscriber is `(type, id)`. Implement `AsSubscriber` for your own models:
 
-```rust
+```rust,no_run
+# struct Student { id: i64 }
 impl subscriptions::AsSubscriber for Student {
     fn subscriber(&self) -> subscriptions::Subscriber {
         subscriptions::Subscriber::new("student", self.id)
@@ -174,7 +197,12 @@ With the `tenancy` feature, `tenancy::Tenant` already implements it as `("tenant
 
 ### The catalog: categories, plans, prices, versions and add-ons
 
-```rust
+```rust,no_run
+# use subscriptions::model::*;
+# use subscriptions::Subscriber;
+# async fn example(subs: subscriptions::Subscriptions) -> subscriptions::Result<()> {
+# let tenant = Subscriber::new("tenant", 1);
+# let subscription_id = 1;
 let schools = subs.save_category(Category::new("schools").name("en", "Schools").icon("school")).await?;
 
 subs.create_plan(
@@ -211,6 +239,8 @@ subs.add_addon(subscription_id, "seats", 3).await?;      // +150 students
 
 // What a subscriber can buy, with prices and feature lists for a pricing page.
 let offers = subs.offers(&tenant, false).await?;
+# Ok(())
+# }
 ```
 
 To decide audiences yourself, register an `AudienceResolver` with `builder.audiences(..)`. With
@@ -225,7 +255,11 @@ To decide audiences yourself, register an `AudienceResolver` with `builder.audie
 | `Consumable` | A counter that `consume` increments and that resets | `ai_credits` monthly |
 | `Metered` | Usage that is recorded and billed, with no ceiling | `storage` GB |
 
-```rust
+```rust,no_run
+# use subscriptions::model::*;
+# use subscriptions::Subscriber;
+# async fn example(subs: subscriptions::Subscriptions) -> subscriptions::Result<()> {
+# let tenant = Subscriber::new("tenant", 1);
 subs.define_feature(
     Feature::new("ai_credits", FeatureKind::Consumable)
         .reset(ResetPeriod::Monthly)        // never, daily, weekly, monthly, yearly, billing_cycle
@@ -241,6 +275,8 @@ subs.define_feature(Feature::new("profile", FeatureKind::Boolean).every_plan()).
 subs.set_plan_feature("pro", "ai_credits",
     PlanFeature::limit(1_000).overage(Overage::AllowAndBill).unit_price(5)).await?;
 subs.set_plan_feature("basic", "reports", PlanFeature::disabled().display(Display::LockedTeaser)).await?;
+# Ok(())
+# }
 ```
 
 Limits from several sources add up: subscriptions in other slots, add-ons multiplied by their
@@ -249,7 +285,11 @@ override replaces the total.
 
 ### Checking and consuming
 
-```rust
+```rust,no_run
+# use subscriptions::model::*;
+# use subscriptions::Subscriber;
+# async fn example(subs: subscriptions::Subscriptions) -> subscriptions::Result<()> {
+# let tenant = Subscriber::new("tenant", 1);
 subs.can(&tenant, "reports").await;                     // bool; denies on any error
 subs.remaining(&tenant, "students").await?;             // None = unlimited, Some(0) = not entitled
 let decision = subs.check(&tenant, "ai_credits").await?;
@@ -263,20 +303,32 @@ subs.release(&tenant, "ai_credits", 10).await?;         // give units back (neve
 subs.set_usage(&tenant, "students", 312).await?;        // limit features the application counts
 subs.usage(&tenant, "ai_credits").await?;
 subs.usage_history(&tenant).await?;                     // (feature, period, used)
+# Ok(())
+# }
 ```
 
 A **meter** measures a value the application already owns, for limit checks and metered billing.
 For example, active students are those who watched 5 hours, paid or attended:
 
-```rust
+```rust,no_run
+# use subscriptions::Subscriber;
+# use subscriptions::period::Window;
+# use laravel::time::Timestamp;
+# async fn active_students(_: &Subscriber, _: Option<Timestamp>, _: Option<Timestamp>) -> subscriptions::Result<i64> { Ok(0) }
+# fn register(builder: subscriptions::SubscriptionsBuilder) -> subscriptions::SubscriptionsBuilder {
 builder.meter("students", |subscriber: Subscriber, window: Window| async move {
     active_students(&subscriber, window.start, window.end).await
-});
+})
+# }
 ```
 
 ### Overrides (per-subscriber grants)
 
-```rust
+```rust,no_run
+# use subscriptions::model::*;
+# use subscriptions::Subscriber;
+# async fn example(subs: subscriptions::Subscriptions) -> subscriptions::Result<()> {
+# let tenant = Subscriber::new("tenant", 1);
 use subscriptions::entitlements::OverrideGrant;
 
 subs.grant(&tenant, "reports", OverrideGrant::enable().for_days(14).reason("pilot")).await?;
@@ -286,6 +338,8 @@ subs.grant(&tenant, "ai_credits", OverrideGrant::unlimited()).await?;
 let off = subs.grant(&tenant, "exports", OverrideGrant::disable()).await?;  // wins over everything
 subs.revoke(&tenant, off.id).await?;
 subs.overrides(&tenant).await?;
+# Ok(())
+# }
 ```
 
 Overrides invalidate the subscriber's cached facts after the write commits.
@@ -300,13 +354,26 @@ Overrides invalidate the subscriber's cached facts after the write commits.
 - **Feature trials.** `Feature::trial_days(n)` and/or `trial_uses(n)`, once per subscriber and
   feature. Denied decisions advertise them (`decision.trial.available`).
 
-```rust
+```rust,no_run
+# use subscriptions::model::*;
+# use subscriptions::Subscriber;
+# async fn example(subs: subscriptions::Subscriptions) -> subscriptions::Result<()> {
+# let tenant = Subscriber::new("tenant", 1);
 subs.start_feature_trial(&tenant, "ai_grading").await?;
+# Ok(())
+# }
 ```
 
 ### Lifecycle
 
-```rust
+```rust,no_run
+# use subscriptions::model::*;
+# use subscriptions::Subscriber;
+# async fn example(subs: subscriptions::Subscriptions) -> subscriptions::Result<()> {
+# let tenant = Subscriber::new("tenant", 1);
+# use subscriptions::subscribing::{ChangeOptions, PaymentDetails, SubscribeOptions};
+# let (id, price_id) = (1, 1);
+# let resume_at = laravel::now().timestamp();
 let s = subs.subscribe(&tenant, "pro", SubscribeOptions::new()
     .price(price_id).currency("USD").quantity(5).slot("default")
     .paid(PaymentDetails::new("txn_1").method("card"))     // or .charge() through the gateway, .comped()
@@ -321,6 +388,8 @@ subs.suspend(id, Some("abuse")).await?;   subs.unsuspend(id).await?;
 subs.extend(id, 10, Some("goodwill")).await?;
 subs.set_quantity(id, 8).await?;
 subs.ensure_subscription(&tenant).await?;               // materialize the fallback plan
+# Ok(())
+# }
 ```
 
 States: `trialing`, `active`, `canceled` (until the period end), `past_due` (grace), `suspended`,
@@ -349,13 +418,21 @@ inside every tenant.
 
 ### Billing
 
-```rust
+```rust,no_run
+# use subscriptions::model::*;
+# use subscriptions::Subscriber;
+# async fn example(subs: subscriptions::Subscriptions) -> subscriptions::Result<()> {
+# let tenant = Subscriber::new("tenant", 1);
+# use subscriptions::subscribing::PaymentDetails;
+# let (id, invoice_id) = (1, 1);
 let preview = subs.preview_renewal(id, 3).await?;   // same lines and eligibility, nothing written
 let renewal = subs.renew(id, 3, true).await?;       // one invoice per period; `true` charges it
 subs.pay_invoice(renewal.invoice.id, PaymentDetails::new("webhook-77")).await?; // idempotent
 subs.void_invoice(invoice_id).await?;               // the period can then be invoiced again
 subs.set_discount(id, Some(10), Some("Partner")).await?;  // a standing 10 % discount line
 subs.invoices(&tenant).await?;   subs.payments(invoice_id).await?;
+# Ok(())
+# }
 ```
 
 Invoice lines are `plan`, `addon`, `proration`, `overage` (`allow_and_bill` usage over the limit
@@ -366,16 +443,28 @@ never marked as paid. A payment below the total is refused.
 The payment gateway is a trait, so any provider fits (EgyPay, Paymob, Stripe). A closure works
 too:
 
-```rust
+```rust,no_run
+# use subscriptions::ChargeOutcome;
+# use subscriptions::model::Invoice;
+# async fn create_payment(_: i64, _: &str, _: &str) -> subscriptions::Result<String> { Ok(String::new()) }
+# fn register(builder: subscriptions::SubscriptionsBuilder) -> subscriptions::SubscriptionsBuilder {
 builder.gateway(|invoice: Invoice| async move {
-    let link = egypay.create_payment(invoice.total, &invoice.currency, &invoice.number).await?;
+    // Start a payment with your provider (egypay, Paymob, Stripe) and send the payer to it.
+    let link = create_payment(invoice.total, &invoice.currency, &invoice.number).await?;
     Ok(ChargeOutcome::Pending { url: Some(link) })    // or Paid { reference, method } / Failed { message }
-});
+})
+# }
 ```
 
 ### Content gating (courses, lessons, anything)
 
-```rust
+```rust,no_run
+# use subscriptions::model::*;
+# use subscriptions::Subscriber;
+# async fn example(subs: subscriptions::Subscriptions) -> subscriptions::Result<()> {
+# let tenant = Subscriber::new("tenant", 1);
+# let student = Subscriber::new("student", 1);
+# let (release, until) = (laravel::now().timestamp(), laravel::now().timestamp());
 use subscriptions::model::{GatedItem, Requirement};
 
 subs.gate(GatedItem::new("course", 7, Requirement::plans(["course-7"]))).await?;
@@ -393,6 +482,8 @@ let access = subs.access(&student, "lesson", "72").await?;
 subs.grant_item(&student, "course", "7", Some(until), Some("scholarship")).await?;
 subs.lock_item(&student, "lesson", "81", None, Some("cheating")).await?;
 subs.clear_item_overrides(&student, "lesson", "81").await?;
+# Ok(())
+# }
 ```
 
 Conditions are closures registered by name with `builder.condition(name, ..)`. They return
@@ -405,9 +496,10 @@ sending a welcome pack.
 
 ### HTTP middleware and the snapshot endpoint
 
-```rust
+```rust,no_run
 use subscriptions::http::*;
 
+# laravel::Application::configure().with_routing(|routing, _| { routing.routes(|route| {
 route.middleware(RequireFeature::new("reports")).group(|route| { /* … */ });
 route.middleware(RequireFeature::new("students").amount(25)).group(|route| { /* imports */ });
 route.middleware(ConsumeFeature::new("ai_credits", 1)).group(|route| { /* AI calls */ });
@@ -415,6 +507,7 @@ route.middleware(RequireSubscription::new().plans(["pro", "enterprise"])).group(
 route.middleware(ResolveSubscriber::new()).group(|route| {
     route.get("/api/entitlements", snapshot_handler);
 });
+# }); });
 ```
 
 By default the subscriber is the signed-in user as `("user", id)`. This needs the application's
@@ -471,13 +564,16 @@ The package emits these events after the write commits:
 
 All of them arrive as `SubscriptionEvent`:
 
-```rust
+```rust,no_run
+# async fn notify_admins(_: &subscriptions::events::SubscriptionEvent) {}
+# laravel::Application::configure()
 .with_events(|events, _| {
     events.listen(async |event: laravel::event::Event<subscriptions::events::SubscriptionEvent>| {
         // event.kind, event.subscriber, event.subscription_id, event.from / event.to, event.data
         notify_admins(&event).await;
     });
 })
+# ;
 ```
 
 Every event is also written to the audit trail: `subs.audit(&subscriber)` and

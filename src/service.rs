@@ -793,6 +793,58 @@ impl Subscriptions {
         self.flush(outbox).await;
         Ok(value)
     }
+
+    /// Like [`write`](Self::write), for the hot, racing writes (usage counters): when the
+    /// database cancels the transaction for a deadlock, a serialization failure or a lock wait
+    /// timeout (MySQL does this to racing `INSERT IGNORE` + `UPDATE` pairs on one usage row),
+    /// `body` runs again from the start, up to [`WRITE_ATTEMPTS`] times; only the outbox of the
+    /// attempt that committed is flushed. Inside an outer transaction it runs once.
+    pub(crate) async fn write_retrying<T, F>(&self, body: F) -> Result<T>
+    where
+        F: AsyncFnOnce(&Connection, &mut Outbox) -> Result<T> + Clone,
+    {
+        let connection = self.connection().await?;
+        let mut attempt = 1;
+        loop {
+            let mut outbox = Outbox::default();
+            let mut root = false;
+            let body = body.clone();
+            let result = connection
+                .transaction(async |tx| {
+                    root = tx.level() == 1;
+                    body(&connection, &mut outbox).await
+                })
+                .await;
+            match result {
+                Ok(value) => {
+                    self.flush(outbox).await;
+                    return Ok(value);
+                }
+                Err(error) if root && attempt < WRITE_ATTEMPTS && is_retryable(&error) => {
+                    attempt += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+/// How many times a write transaction runs when the database cancels it for a deadlock, a
+/// serialization failure or a lock wait timeout.
+pub(crate) const WRITE_ATTEMPTS: u32 = 10;
+
+/// Whether the database cancelled the transaction in a way that running it again can fix.
+fn is_retryable(error: &laravel::Error) -> bool {
+    use laravel::db::{DatabaseError, ErrorKind};
+
+    error
+        .downcast_ref::<DatabaseError>()
+        .and_then(DatabaseError::as_server_error)
+        .is_some_and(|server| {
+            matches!(server.kind, ErrorKind::Deadlock | ErrorKind::SerializationFailure)
+                // MySQL's lock wait timeout.
+                || server.mysql_errno == Some(1205)
+        })
 }
 
 /// A generation token that is new on every call: the real clock (not the application's, which

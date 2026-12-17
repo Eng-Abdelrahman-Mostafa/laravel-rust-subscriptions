@@ -468,7 +468,7 @@ impl Subscriptions {
                 .await;
         }
         let consumed = self
-            .write(async |connection, outbox| {
+            .write_retrying(async |connection, outbox| {
                 let store = self.store();
                 if let Some(trial_id) = grant.trial_id {
                     // The ledger row first, so a retried request counts once on a trial too.
@@ -607,7 +607,7 @@ impl Subscriptions {
             Resolution::Denied(_) => (feature.reset_period, None),
         };
         let window = window(reset, now, &self.config().timezone, cycle)?;
-        self.write(async |connection, _outbox| {
+        self.write_retrying(async |connection, _outbox| {
             let (used, _) = self
                 .store()
                 .usage(connection, subscriber, feature.id, &window.key)
@@ -660,7 +660,7 @@ impl Subscriptions {
             .as_ref()
             .map_or((feature.reset_period, None), |g| (g.reset_period, g.cycle));
         let window = window(reset, now, &self.config().timezone, cycle)?;
-        self.write(async |connection, outbox| {
+        self.write_retrying(async |connection, outbox| {
             let store = self.store();
             store.ensure_usage(connection, subscriber, feature.id, &window, now).await?;
             let (before, notified) = store.usage(connection, subscriber, feature.id, &window.key).await?;

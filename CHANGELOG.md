@@ -4,6 +4,28 @@ All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] - 2026-12-17
+
+### Fixed
+
+- The migrations run on MySQL. The `item_overrides` lookup index covered four 255-character
+  columns, more than MySQL's 3072-byte index limit with utf8mb4, so the content-gating migration
+  failed there. Its `subscriber_type` and `item_type` columns are now 100 characters (fresh
+  installs; PostgreSQL and SQLite databases that already ran it keep their columns).
+- Racing `consume`, `try_consume`, `release` and `set_usage` calls no longer fail on MySQL with
+  "Deadlock found when trying to get lock". The usage write runs again from the start when the
+  database cancels it for a deadlock, a serialization failure or a lock wait timeout (up to 10
+  attempts; inside an outer transaction it still runs once).
+- Module documentation examples that showed `route.middleware(..).post(..)`, which the router
+  doesn't offer, now use `.group(..)`.
+
+### Changed
+
+- Every test also runs on MySQL when built with the `mysql` feature and given
+  `SUBSCRIPTIONS_TEST_MYSQL_URL`; CI runs a MySQL 8.4 service and the `mysql` feature build.
+  Without the `sqlite` feature, the tests skip SQLite instead of failing.
+- Every README and module documentation example is compiled as a doctest.
+
 ## [0.1.1] - 2026-12-17
 
 ### Changed

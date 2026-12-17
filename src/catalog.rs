@@ -1,7 +1,10 @@
 //! The catalog: categories, plans and their versions, prices, features, plan features — and the
 //! builders to create them.
 //!
-//! ```ignore
+//! ```no_run
+//! # use subscriptions::Subscriptions;
+//! # use subscriptions::model::*;
+//! # async fn example() -> subscriptions::Result<()> {
 //! let subs = Subscriptions::current().await?;
 //! subs.define_feature(Feature::new("ai_credits", FeatureKind::Consumable)
 //!     .name("en", "AI credits")
@@ -12,6 +15,8 @@
 //! subs.create_plan(Plan::new("pro").name("en", "Pro").for_types(["tenant"]).all_audiences().trial_days(14)).await?;
 //! subs.add_price("pro", Price::recurring(49_900, "EGP", IntervalUnit::Month, 1).default_price()).await?;
 //! subs.set_plan_feature("pro", "ai_credits", PlanFeature::limit(1_000)).await?;
+//! # Ok(())
+//! # }
 //! ```
 
 use laravel::time::Timestamp;
