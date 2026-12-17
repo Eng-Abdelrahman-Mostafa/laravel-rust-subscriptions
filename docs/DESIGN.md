@@ -132,6 +132,10 @@ Consumption (R31, I15) in one transaction:
   writing and with the same eligibility check (I4).
 - Proration (R26): `credit = old_amount × remaining / period`, `charge = new_amount × remaining /
   period`, half-up rounding in minor units; with `money` it delegates to the money crate.
+- A standing percentage discount (`set_discount`, stored in the subscription's metadata) adds a
+  negative `discount` line to every renewal; invoices already written keep their totals.
+- A payment below the invoice total is refused (it never activates anything). Voiding an open
+  invoice releases its idempotency key, so the same period can be invoiced again.
 
 ## Content gating (R36–R40, I12)
 
@@ -146,12 +150,18 @@ subscription's period end (or `access_days` after start, whichever is first).
 
 - `SubscriberResolver` trait; `AuthenticatedUser`, `FromRequest(closure)`, and with `tenancy`
   `CurrentTenant`.
-- `RequireFeature::new("ai_grading")`, `RequireSubscription::new()`, `ConsumeFeature::new(key, n)`.
+- `RequireFeature::new("ai_grading")`, `RequireSubscription::new()`, `ConsumeFeature::new(key, n)`
+  (releases the units when the response status is ≥ 400 and no idempotency key was sent; an
+  `Idempotency-Key` header makes retries count once), `ResolveSubscriber` (stores the subscriber
+  for later middleware and handlers without checking anything). A subscriber already stored in
+  the request wins over the resolver.
 - Denials: `{success: false, message, data: {code, reason, feature, display, upsell, trial, limit,
-  used, remaining, resets_at, lifecycle}}`; codes `FEATURE_LOCKED`, `QUOTA_EXCEEDED`,
-  `SUBSCRIPTION_REQUIRED`, `SUBSCRIPTION_INACTIVE`; statuses configurable, defaults 403 / 429 / 403
-  / 423.
+  used, remaining, requested, resets_at, lifecycle}}`; codes `FEATURE_LOCKED`, `QUOTA_EXCEEDED`,
+  `SUBSCRIPTION_REQUIRED`, `SUBSCRIPTION_INACTIVE`, `SUBSCRIBER_UNKNOWN`; statuses configurable,
+  defaults 403 / 429 / 403 / 423 / 401. Never 402.
 - `snapshot_handler` returns the snapshot of the request's subscriber.
+- `usage_history(subscriber)` lists the stored usage periods; `prune_usage(days)` drops old ones.
+- With `tenancy`, `process_tenants(tenant_type, dry_run)` runs the job inside every tenant.
 
 ## Events
 
@@ -159,6 +169,8 @@ subscription's period end (or `access_days` after start, whichever is first).
 `SubscriptionRenewed`, `RenewalFailed`, `PlanChanged`, `PlanChangeScheduled`,
 `SubscriptionCanceled`, `SubscriptionResumed`, `SubscriptionPaused`, `SubscriptionUnpaused`,
 `EnteredGracePeriod`, `DunningReminder`, `RenewalReminder`, `SubscriptionSuspended`,
-`SubscriptionExpired`, `SubscriptionReactivated`, `SubscriptionExtended`, `InvoiceCreated`,
-`InvoicePaid`, `UsageThresholdReached`, `FeatureTrialStarted`, `PlanActionDispatched`.
+`SubscriptionExpired`, `SubscriptionReactivated`, `SubscriptionExtended`, `SubscriptionUpdated`
+(quantity, add-ons, discount and other in-place changes), `InvoiceCreated`,
+`InvoicePaid`, `UsageThresholdReached`, `FeatureTrialStarted`, `OverrideChanged`,
+`PlanActionDispatched`.
 All are dispatched after the write commits and also recorded in `subs_events`.
