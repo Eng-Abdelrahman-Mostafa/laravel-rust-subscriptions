@@ -49,16 +49,29 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     env:
-      # Every integration test runs on SQLite and on PostgreSQL; strict mode fails instead of
-      # skipping when PostgreSQL isn't reachable.
+      # Every integration test runs on SQLite, PostgreSQL and MySQL (when built with the `mysql`
+      # feature); strict mode fails instead of skipping a backend that isn't reachable.
       SUBSCRIPTIONS_TEST_STRICT: "1"
       SUBSCRIPTIONS_TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432
+      SUBSCRIPTIONS_TEST_MYSQL_URL: mysql://root:root@127.0.0.1:3306
       PGPASSWORD: postgres
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-client mysql-client
       - run: cargo test --all-features
+      - run: cargo test --no-default-features --features mysql
       - run: cargo test --no-default-features --features sqlite

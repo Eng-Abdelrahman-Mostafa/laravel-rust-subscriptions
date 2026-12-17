@@ -2,7 +2,9 @@
 //!
 //! Every test runs on SQLite (a file in a per-run temp directory) and, when a PostgreSQL server
 //! is reachable, on PostgreSQL too (a fresh `lrs_<label>_<pid>_<n>` database, dropped after the
-//! test). Set `SUBSCRIPTIONS_TEST_STRICT=1` to fail instead of skipping PostgreSQL, and
+//! test). Built with the `mysql` feature and given `SUBSCRIPTIONS_TEST_MYSQL_URL`
+//! (`mysql://user:password@host:3306`), every test runs on MySQL as well, the same way. Set
+//! `SUBSCRIPTIONS_TEST_STRICT=1` to fail instead of skipping a backend, and
 //! `SUBSCRIPTIONS_TEST_POSTGRES_URL` (`postgres://user:password@host:5432`) to point at a server.
 
 #![allow(dead_code)]
@@ -22,6 +24,18 @@ static COUNTER: AtomicU32 = AtomicU32::new(0);
 pub enum Backend {
     Sqlite,
     Postgres,
+    Mysql,
+}
+
+impl Backend {
+    /// The connection name the test application configures for this backend.
+    pub fn connection(self) -> &'static str {
+        match self {
+            Backend::Sqlite => "sqlite",
+            Backend::Postgres => "pgsql",
+            Backend::Mysql => "mysql",
+        }
+    }
 }
 
 pub fn env(name: &str) -> Option<String> {
@@ -45,6 +59,62 @@ fn psql(database: &str, sql: &str) -> bool {
         .args(["-v", "ON_ERROR_STOP=1", "-q", "-c", sql])
         .output()
         .is_ok_and(|output| output.status.success())
+}
+
+/// The MySQL server URL (`mysql://user:password@host:port`), without a trailing slash.
+pub fn mysql_url() -> Option<String> {
+    env("SUBSCRIPTIONS_TEST_MYSQL_URL").map(|url| url.trim_end_matches('/').to_owned())
+}
+
+/// Run `sql` on the MySQL server through the `mysql` client.
+fn mysql(sql: &str) -> bool {
+    let Some(url) = mysql_url() else {
+        return false;
+    };
+    let rest = url.trim_start_matches("mysql://");
+    let (credentials, address) = rest.rsplit_once('@').unwrap_or(("root", rest));
+    let (user, password) = credentials.split_once(':').unwrap_or((credentials, ""));
+    let (host, port) = address.split_once(':').unwrap_or((address, "3306"));
+    Command::new("mysql")
+        .args([
+            "-h",
+            host,
+            "-P",
+            port,
+            "-u",
+            user,
+            "--protocol=TCP",
+            "-e",
+            sql,
+        ])
+        .env("MYSQL_PWD", password)
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+/// Whether MySQL can be used: built with the `mysql` feature and `SUBSCRIPTIONS_TEST_MYSQL_URL`
+/// set and reachable (prints why not; panics in strict mode when the driver is built in).
+pub fn mysql_available() -> bool {
+    if !cfg!(feature = "mysql") {
+        return false;
+    }
+    if mysql_url().is_none() {
+        assert!(
+            !strict(),
+            "SUBSCRIPTIONS_TEST_STRICT is set, but SUBSCRIPTIONS_TEST_MYSQL_URL is not"
+        );
+        eprintln!("SUBSCRIPTIONS_TEST_MYSQL_URL is not set; skipping the MySQL run");
+        return false;
+    }
+    let ok = mysql("SELECT 1");
+    if !ok {
+        assert!(
+            !strict(),
+            "SUBSCRIPTIONS_TEST_STRICT is set, but MySQL isn't reachable"
+        );
+        eprintln!("MySQL isn't reachable; skipping the MySQL run");
+    }
+    ok
 }
 
 /// Whether PostgreSQL can be used (prints why not; panics in strict mode when the driver is
@@ -74,9 +144,17 @@ pub fn postgres_available() -> bool {
 
 /// The backends to run on.
 pub fn backends() -> Vec<Backend> {
-    let mut backends = vec![Backend::Sqlite];
+    let mut backends = Vec::new();
+    // Built without the SQLite driver (`--no-default-features --features mysql`), only the
+    // server backends run.
+    if cfg!(feature = "sqlite") {
+        backends.push(Backend::Sqlite);
+    }
     if postgres_available() {
         backends.push(Backend::Postgres);
+    }
+    if mysql_available() {
+        backends.push(Backend::Mysql);
     }
     backends
 }
@@ -119,6 +197,13 @@ pub fn app_with(
             );
             ("pgsql", format!("{}/{database}", server_url()))
         }
+        Backend::Mysql => {
+            assert!(
+                mysql(&format!("CREATE DATABASE `{database}`")),
+                "creating {database} failed"
+            );
+            ("mysql", format!("{}/{database}", mysql_url().unwrap()))
+        }
     };
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -147,6 +232,9 @@ pub fn drop_database(backend: Backend, database: &str) {
                 "postgres",
                 &format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"),
             );
+        }
+        Backend::Mysql => {
+            let _ = mysql(&format!("DROP DATABASE IF EXISTS `{database}`"));
         }
     }
 }
