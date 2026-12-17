@@ -802,7 +802,11 @@ impl Subscriptions {
         if !feature.has_trial() || !self.config().trials_enabled {
             return Err(SubscriptionError::NoTrial(feature.key.clone()).into());
         }
-        if facts.feature_trials.iter().any(|t| t.feature_id == feature.id) {
+        if facts
+            .feature_trials
+            .iter()
+            .any(|t| t.feature_id == feature.id)
+        {
             return Err(SubscriptionError::TrialUsed(feature.key.clone()).into());
         }
         if let Resolution::Granted(_) =

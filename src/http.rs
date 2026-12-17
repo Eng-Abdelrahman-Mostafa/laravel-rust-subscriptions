@@ -192,6 +192,7 @@ pub fn denial(status: u16, code: &str, message: &str, data: Json_) -> Response {
 pub fn decision_denial(
     service: &Subscriptions,
     decision: &Decision,
+    requested: i64,
     lifecycle: Option<&Derived>,
 ) -> Response {
     let http = &service.config().http;
@@ -229,6 +230,7 @@ pub fn decision_denial(
             "limit": decision.limit,
             "used": decision.used,
             "remaining": decision.remaining,
+            "requested": requested,
             "resets_at": decision.resets_at,
             "upsell": decision.upsell,
             "trial": decision.trial,
@@ -350,7 +352,12 @@ impl RequireFeature {
             .await?;
         if !decision.allowed {
             let lifecycle = default_lifecycle(&service, &subscriber).await;
-            return Ok(decision_denial(&service, &decision, lifecycle.as_ref()));
+            return Ok(decision_denial(
+                &service,
+                &decision,
+                self.amount,
+                lifecycle.as_ref(),
+            ));
         }
         request.extensions_mut().insert(subscriber);
         request.extensions_mut().insert(decision);
@@ -425,7 +432,12 @@ impl ConsumeFeature {
             .await?;
         if !decision.allowed {
             let lifecycle = default_lifecycle(&service, &subscriber).await;
-            return Ok(decision_denial(&service, &decision, lifecycle.as_ref()));
+            return Ok(decision_denial(
+                &service,
+                &decision,
+                self.amount,
+                lifecycle.as_ref(),
+            ));
         }
         request.extensions_mut().insert(subscriber.clone());
         request.extensions_mut().insert(decision);

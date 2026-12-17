@@ -250,7 +250,9 @@ pub async fn seed(subs: &Subscriptions) {
     subs.define_feature(Feature::new("support", FeatureKind::Boolean).always_available())
         .await
         .unwrap();
-    subs.define_feature(Feature::new("beta", FeatureKind::Boolean)).await.unwrap();
+    subs.define_feature(Feature::new("beta", FeatureKind::Boolean))
+        .await
+        .unwrap();
 
     subs.create_plan(
         Plan::new("basic")
@@ -261,14 +263,21 @@ pub async fn seed(subs: &Subscriptions) {
     )
     .await
     .unwrap();
-    subs.add_price("basic", Price::recurring(500, "EGP", IntervalUnit::Month, 1).default_price())
-        .await
-        .unwrap();
+    subs.add_price(
+        "basic",
+        Price::recurring(500, "EGP", IntervalUnit::Month, 1).default_price(),
+    )
+    .await
+    .unwrap();
     subs.add_price("basic", Price::recurring(50, "USD", IntervalUnit::Month, 1))
         .await
         .unwrap();
-    subs.set_plan_feature("basic", "students", PlanFeature::limit(10)).await.unwrap();
-    subs.set_plan_feature("basic", "ai_credits", PlanFeature::limit(5)).await.unwrap();
+    subs.set_plan_feature("basic", "students", PlanFeature::limit(10))
+        .await
+        .unwrap();
+    subs.set_plan_feature("basic", "ai_credits", PlanFeature::limit(5))
+        .await
+        .unwrap();
 
     subs.create_plan(
         Plan::new("pro")
@@ -279,15 +288,24 @@ pub async fn seed(subs: &Subscriptions) {
     )
     .await
     .unwrap();
-    subs.add_price("pro", Price::recurring(1000, "EGP", IntervalUnit::Month, 1).default_price())
+    subs.add_price(
+        "pro",
+        Price::recurring(1000, "EGP", IntervalUnit::Month, 1).default_price(),
+    )
+    .await
+    .unwrap();
+    subs.set_plan_feature("pro", "reports", PlanFeature::enabled())
         .await
         .unwrap();
-    subs.set_plan_feature("pro", "reports", PlanFeature::enabled()).await.unwrap();
-    subs.set_plan_feature("pro", "students", PlanFeature::limit(100)).await.unwrap();
+    subs.set_plan_feature("pro", "students", PlanFeature::limit(100))
+        .await
+        .unwrap();
     subs.set_plan_feature(
         "pro",
         "ai_credits",
-        PlanFeature::limit(50).overage(Overage::AllowAndBill).unit_price(2),
+        PlanFeature::limit(50)
+            .overage(Overage::AllowAndBill)
+            .unit_price(2),
     )
     .await
     .unwrap();
@@ -295,13 +313,24 @@ pub async fn seed(subs: &Subscriptions) {
         .await
         .unwrap();
 
-    subs.create_plan(Plan::new("seats").addon().name("en", "Seats").for_types(["tenant"]).all_audiences())
+    subs.create_plan(
+        Plan::new("seats")
+            .addon()
+            .name("en", "Seats")
+            .for_types(["tenant"])
+            .all_audiences(),
+    )
+    .await
+    .unwrap();
+    subs.add_price(
+        "seats",
+        Price::recurring(100, "EGP", IntervalUnit::Month, 1).default_price(),
+    )
+    .await
+    .unwrap();
+    subs.set_plan_feature("seats", "students", PlanFeature::limit(20))
         .await
         .unwrap();
-    subs.add_price("seats", Price::recurring(100, "EGP", IntervalUnit::Month, 1).default_price())
-        .await
-        .unwrap();
-    subs.set_plan_feature("seats", "students", PlanFeature::limit(20)).await.unwrap();
 }
 
 /// A tenant subscriber.

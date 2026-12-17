@@ -15,10 +15,10 @@ use crate::model::{
     Subscription,
 };
 use crate::period::window;
-use crate::pricing::{OverageItem, PricedItem, renewal_lines, totals};
+use crate::pricing::{OverageItem, PricedItem, percent_discount, renewal_lines, totals};
 use crate::service::{Catalog, ChargeOutcome, Outbox, Subscriptions};
 use crate::subscriber::Subscriber;
-use crate::subscribing::{PaymentDetails, SubscriptionView};
+use crate::subscribing::{DISCOUNT_KEY, PaymentDetails, SubscriptionView};
 
 /// The result of [`Subscriptions::renew`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -138,6 +138,14 @@ impl Subscriptions {
         }
         let paid_at = payment.paid_at.unwrap_or(now);
         let amount = payment.amount.unwrap_or(invoice.total);
+        if amount < invoice.total {
+            // A short payment never activates anything; record the full amount once it arrives.
+            return Err(SubscriptionError::Invalid(format!(
+                "the payment of {amount} is less than the invoice total {}",
+                invoice.total
+            ))
+            .into());
+        }
         if !store
             .insert_payment(
                 connection,
@@ -407,13 +415,23 @@ impl Subscriptions {
         .await
     }
 
-    /// Void an open invoice (it will never be paid).
+    /// Void an open invoice (it will never be paid). Its idempotency key is released, so renewing
+    /// the same period again writes a new invoice instead of returning the void one.
     ///
     /// # Errors
     ///
     /// Fails unless the invoice is open.
     pub async fn void_invoice(&self, invoice_id: i64) -> Result<Invoice> {
         self.write(async |connection, _outbox| {
+            let existing = self
+                .store()
+                .invoice(connection, invoice_id)
+                .await?
+                .ok_or(SubscriptionError::InvoiceNotFound(invoice_id))?;
+            let released = existing
+                .idempotency_key
+                .as_deref()
+                .map(|key| format!("{key}#void:{invoice_id}"));
             if !self
                 .store()
                 .transition_invoice(
@@ -421,7 +439,7 @@ impl Subscriptions {
                     invoice_id,
                     InvoiceStatus::Open,
                     InvoiceStatus::Void,
-                    vec![],
+                    vec![("idempotency_key", crate::sql::text(released.as_deref()))],
                     Self::now(),
                 )
                 .await?
@@ -562,7 +580,22 @@ impl Subscriptions {
         } else {
             Vec::new()
         };
-        let lines = renewal_lines(&items, i64::from(periods), &overages);
+        let mut lines = renewal_lines(&items, i64::from(periods), &overages);
+        if let Some(discount) = subscription.metadata.get(DISCOUNT_KEY)
+            && let Some(percent) = discount.get("percent").and_then(Json::as_u64)
+            && percent > 0
+        {
+            let label = discount
+                .get("label")
+                .and_then(Json::as_str)
+                .unwrap_or("Discount");
+            let (subtotal, _, _) = totals(&lines);
+            lines.push(percent_discount(
+                subtotal,
+                u32::try_from(percent.min(100)).unwrap_or(100),
+                label,
+            ));
+        }
         let (subtotal, discount, total) = totals(&lines);
         let now = Self::now();
         let key = format!(

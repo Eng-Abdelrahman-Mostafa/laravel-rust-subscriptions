@@ -18,6 +18,9 @@ use crate::pricing::prorate;
 use crate::service::{Catalog, ChargeOutcome, Outbox, Subscriptions};
 use crate::subscriber::Subscriber;
 
+/// The subscription metadata key holding a standing renewal discount (`{"percent", "label"}`).
+pub(crate) const DISCOUNT_KEY: &str = "discount";
+
 /// The default slot.
 pub const DEFAULT_SLOT: &str = "default";
 
@@ -976,7 +979,7 @@ impl Subscriptions {
             catalog.latest(plan)
         }
         .cloned()
-            .ok_or_else(|| SubscriptionError::PlanNotFound(plan.to_owned()))?;
+        .ok_or_else(|| SubscriptionError::PlanNotFound(plan.to_owned()))?;
         let (change, to_charge) = self
             .write(async |connection, outbox| {
                 let store = self.store();
@@ -1589,6 +1592,67 @@ impl Subscriptions {
                     .await?;
                 }
                 Ok(())
+            },
+        )
+        .await
+    }
+
+    /// Give the subscription a standing percentage discount on its renewals (`None` removes it).
+    /// Renewal invoices then carry a `discount` line (requirement R41); invoices already written
+    /// keep their totals.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a percentage over 100 or an unknown subscription.
+    pub async fn set_discount(
+        &self,
+        subscription_id: i64,
+        percent: Option<u32>,
+        label: Option<&str>,
+    ) -> Result<SubscriptionView> {
+        if percent.is_some_and(|percent| percent > 100) {
+            return Err(
+                SubscriptionError::Invalid("a discount is at most 100 percent".into()).into(),
+            );
+        }
+        let label = label.unwrap_or("Discount").to_owned();
+        self.mutate(
+            subscription_id,
+            "update",
+            async |connection, outbox, subscription, state| {
+                if !subscription.metadata.is_object() {
+                    subscription.metadata = json!({});
+                }
+                let map = subscription
+                    .metadata
+                    .as_object_mut()
+                    .expect("the metadata is an object");
+                match percent {
+                    Some(percent) if percent > 0 => {
+                        map.insert(
+                            DISCOUNT_KEY.into(),
+                            json!({"percent": percent, "label": label}),
+                        );
+                    }
+                    _ => {
+                        map.remove(DISCOUNT_KEY);
+                    }
+                }
+                self.store()
+                    .save_subscription(connection, subscription, Self::now())
+                    .await?;
+                self.emit(
+                    connection,
+                    outbox,
+                    EventKind::SubscriptionUpdated,
+                    &subscription.subscriber.clone(),
+                    Some(subscription.id),
+                    Some(state.status),
+                    Some(state.status),
+                    json!({"discount_percent": percent}),
+                    None,
+                )
+                .await
             },
         )
         .await
