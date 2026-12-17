@@ -25,9 +25,11 @@ tenancy = ["dep:tenancy"]
 
 [dependencies]
 laravel-rust = { version = "=0.3.0", default-features = false }
+# The migrator, to run the package's migrations on a connection of your choice; the `laravel`
+# facade re-exports `Migrations` but not `Migrator`. Pinned to the facade's exact version.
+laravel_database = { package = "laravel-rust-database", version = "=0.3.0", default-features = false }
 tenancy = { package = "laravel-rust-tenants", version = "0.4", default-features = false, optional = true }
 async-trait = "0.1"
-futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -35,4 +37,5 @@ tokio = { version = "1", features = ["rt", "sync", "macros", "time"] }
 tracing = "0.1"
 
 [dev-dependencies]
+futures = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "test-util"] }

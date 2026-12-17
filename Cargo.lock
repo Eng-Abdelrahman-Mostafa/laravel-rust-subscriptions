@@ -2222,6 +2222,7 @@ dependencies = [
  "async-trait",
  "futures",
  "laravel-rust",
+ "laravel-rust-database",
  "laravel-rust-tenants",
  "serde",
  "serde_json",

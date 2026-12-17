@@ -3,16 +3,25 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod billing;
+pub mod catalog;
 pub mod config;
 pub mod entitlement;
+pub mod entitlements;
 pub mod error;
+pub mod events;
 pub mod lifecycle;
+pub mod migrations;
 pub mod model;
 pub mod period;
 pub mod pricing;
+pub mod service;
 pub mod sql;
+pub mod store;
+pub mod subscribing;
 pub mod subscriber;
 
 pub use config::{Realm, SubscriptionsConfig};
 pub use error::{Result, SubscriptionError};
+pub use service::{Catalog, ChargeOutcome, Subscriptions, SubscriptionsBuilder};
 pub use subscriber::{AsSubscriber, Subscriber};

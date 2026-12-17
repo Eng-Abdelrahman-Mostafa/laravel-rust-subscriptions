@@ -1,0 +1,754 @@
+//! The [`Subscriptions`] service: one entry point for the catalog, the lifecycle, entitlements,
+//! usage, trials, billing and content gates.
+//!
+//! The service loads *facts* (rows) from the configured realm, derives every time-dependent state
+//! with the pure core using `laravel::now()`, and writes through the [`Store`]. Every write runs in
+//! a transaction; its events and cache invalidation run after the commit and never fail the write
+//! (invariant I8).
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::{Arc, OnceLock};
+
+use async_trait::async_trait;
+use laravel::db::Connection;
+use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
+
+use crate::config::SubscriptionsConfig;
+use crate::entitlement::{AddonFacts, Facts, PlanFacts, Registry, SubscriptionFacts};
+use crate::error::{Result, SubscriptionError};
+use crate::events::{EventKind, Record};
+use crate::model::{
+    AuditEntry, Category, Feature, FeatureOverride, FeatureTrial, GatedItem, Invoice, Plan,
+    PlanFeature, PlanKind, Price, Subscription, SubscriptionAddon,
+};
+use crate::period::Window;
+use crate::store::Store;
+use crate::subscriber::Subscriber;
+
+static GLOBAL: OnceLock<Subscriptions> = OnceLock::new();
+
+/// What charging an invoice did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ChargeOutcome {
+    /// The money was taken; the invoice is marked paid with this reference.
+    Paid {
+        /// The provider's payment reference (idempotency key, invariant I7).
+        reference: String,
+        /// The payment method, for the ledger.
+        method: Option<String>,
+    },
+    /// The payer must finish the payment (a payment page, a wallet prompt). The invoice stays open
+    /// until [`Subscriptions::pay_invoice`] is called, typically from the provider's webhook.
+    Pending {
+        /// Where to send the payer.
+        url: Option<String>,
+    },
+    /// The charge failed; the invoice stays open.
+    Failed {
+        /// Why, safe to show.
+        message: String,
+    },
+}
+
+/// The payment hook (requirement R44): implement it for your provider (egypay, Stripe, a wallet).
+#[async_trait]
+pub trait PaymentGateway: Send + Sync {
+    /// Charge an open invoice.
+    ///
+    /// # Errors
+    ///
+    /// An error is treated like [`ChargeOutcome::Failed`].
+    async fn charge(&self, invoice: &Invoice) -> Result<ChargeOutcome>;
+}
+
+/// Measures a feature's current value for a subscriber (requirement R50): active students this
+/// period, storage bytes. Registered per feature key; used instead of the usage table for `limit`
+/// checks and for metered billing.
+#[async_trait]
+pub trait Meter: Send + Sync {
+    /// The value in `window`.
+    ///
+    /// # Errors
+    ///
+    /// A failing meter denies the check (fail closed).
+    async fn measure(&self, subscriber: &Subscriber, window: &Window) -> Result<i64>;
+}
+
+#[async_trait]
+impl<F, Fut> Meter for F
+where
+    F: Fn(Subscriber, Window) -> Fut + Send + Sync,
+    Fut: Future<Output = Result<i64>> + Send,
+{
+    async fn measure(&self, subscriber: &Subscriber, window: &Window) -> Result<i64> {
+        self(subscriber.clone(), window.clone()).await
+    }
+}
+
+/// A named content-gate condition the application defines (requirement R40): prerequisite
+/// exams, sequential units.
+#[async_trait]
+pub trait Condition: Send + Sync {
+    /// `None` passes; `Some(reason)` locks the item with that reason.
+    ///
+    /// # Errors
+    ///
+    /// A failing condition locks the item (fail closed).
+    async fn check(&self, subscriber: &Subscriber, item: &GatedItem) -> Result<Option<String>>;
+}
+
+#[async_trait]
+impl<F, Fut> Condition for F
+where
+    F: Fn(Subscriber, GatedItem) -> Fut + Send + Sync,
+    Fut: Future<Output = Result<Option<String>>> + Send,
+{
+    async fn check(&self, subscriber: &Subscriber, item: &GatedItem) -> Result<Option<String>> {
+        self(subscriber.clone(), item.clone()).await
+    }
+}
+
+/// The audiences a subscriber belongs to (tenant type, country, level), for plan visibility
+/// (requirement R7, invariant I4).
+#[async_trait]
+pub trait AudienceResolver: Send + Sync {
+    /// The subscriber's audiences.
+    ///
+    /// # Errors
+    ///
+    /// A failing resolver makes audience-scoped plans unavailable (fail closed).
+    async fn audiences(&self, subscriber: &Subscriber) -> Result<Vec<String>>;
+}
+
+#[async_trait]
+impl<F, Fut> AudienceResolver for F
+where
+    F: Fn(Subscriber) -> Fut + Send + Sync,
+    Fut: Future<Output = Result<Vec<String>>> + Send,
+{
+    async fn audiences(&self, subscriber: &Subscriber) -> Result<Vec<String>> {
+        self(subscriber.clone()).await
+    }
+}
+
+/// The whole catalog of a realm: every plan version, price, feature and plan feature. Cached as a
+/// unit and invalidated by any catalog write.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Catalog {
+    /// The categories.
+    pub categories: Vec<Category>,
+    /// Every plan version.
+    pub plans: Vec<Plan>,
+    /// Every price.
+    pub prices: Vec<Price>,
+    /// Every feature.
+    pub features: Vec<Feature>,
+    /// Every plan feature.
+    pub plan_features: Vec<PlanFeature>,
+}
+
+impl Catalog {
+    /// The feature registry.
+    #[must_use]
+    pub fn registry(&self) -> Registry {
+        Registry::new(self.features.iter().cloned())
+    }
+
+    /// The plan version with this key.
+    #[must_use]
+    pub fn plan(&self, key: &str) -> Option<&Plan> {
+        self.plans.iter().find(|plan| plan.key == key)
+    }
+
+    /// The plan version with this id.
+    #[must_use]
+    pub fn plan_by_id(&self, id: i64) -> Option<&Plan> {
+        self.plans.iter().find(|plan| plan.id == id)
+    }
+
+    /// The newest version of a family, or the plan with that exact key.
+    #[must_use]
+    pub fn latest(&self, family_or_key: &str) -> Option<&Plan> {
+        self.plans
+            .iter()
+            .filter(|plan| plan.family == family_or_key && plan.is_latest)
+            .max_by_key(|plan| plan.version)
+            .or_else(|| self.plan(family_or_key))
+    }
+
+    /// A plan with its features.
+    #[must_use]
+    pub fn plan_facts(&self, plan: &Plan) -> PlanFacts {
+        PlanFacts {
+            plan: plan.clone(),
+            features: self
+                .plan_features
+                .iter()
+                .filter(|pf| pf.plan_id == plan.id)
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// The prices of a plan, in listing order.
+    #[must_use]
+    pub fn prices_of(&self, plan_id: i64) -> Vec<&Price> {
+        let mut prices: Vec<&Price> = self.prices.iter().filter(|p| p.plan_id == plan_id).collect();
+        prices.sort_by_key(|price| (price.sort_order, price.id));
+        prices
+    }
+
+    /// The price a plan is bought at when none is chosen: the active default, else the first
+    /// active price; `None` for a free plan with no prices.
+    #[must_use]
+    pub fn default_price(&self, plan_id: i64, currency: Option<&str>) -> Option<&Price> {
+        let active: Vec<&Price> = self
+            .prices_of(plan_id)
+            .into_iter()
+            .filter(|price| price.active && currency.is_none_or(|c| price.currency == c))
+            .collect();
+        active
+            .iter()
+            .find(|price| price.is_default)
+            .or_else(|| active.first())
+            .copied()
+    }
+
+    /// The price with this id.
+    #[must_use]
+    pub fn price(&self, id: i64) -> Option<&Price> {
+        self.prices.iter().find(|price| price.id == id)
+    }
+
+    /// The feature with this key.
+    #[must_use]
+    pub fn feature(&self, key: &str) -> Option<&Feature> {
+        self.features.iter().find(|feature| feature.key == key)
+    }
+}
+
+/// A subscriber's own rows: what the entitlement facts are built from, cached per subscriber.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct SubscriberRows {
+    pub(crate) subscriptions: Vec<Subscription>,
+    pub(crate) addons: Vec<SubscriptionAddon>,
+    pub(crate) overrides: Vec<FeatureOverride>,
+    pub(crate) feature_trials: Vec<FeatureTrial>,
+    pub(crate) trial_scopes: Vec<String>,
+}
+
+/// Work to do once the transaction commits.
+#[derive(Debug, Default)]
+pub(crate) struct Outbox {
+    pub(crate) records: Vec<Record>,
+    pub(crate) subscribers: Vec<Subscriber>,
+    pub(crate) catalog: bool,
+}
+
+impl Outbox {
+    pub(crate) fn touch(&mut self, subscriber: &Subscriber) {
+        if !self.subscribers.contains(subscriber) {
+            self.subscribers.push(subscriber.clone());
+        }
+    }
+}
+
+type Gateway = Arc<dyn PaymentGateway>;
+
+struct Inner {
+    config: Arc<SubscriptionsConfig>,
+    store: Store,
+    gateway: Option<Gateway>,
+    meters: BTreeMap<String, Arc<dyn Meter>>,
+    conditions: BTreeMap<String, Arc<dyn Condition>>,
+    audiences: Option<Arc<dyn AudienceResolver>>,
+}
+
+/// The subscriptions service. Cheap to clone.
+#[derive(Clone)]
+pub struct Subscriptions {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for Subscriptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Subscriptions")
+            .field("realm", &self.inner.config.realm)
+            .field("meters", &self.inner.meters.keys().collect::<Vec<_>>())
+            .field("conditions", &self.inner.conditions.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Builds a [`Subscriptions`] service.
+pub struct SubscriptionsBuilder {
+    config: SubscriptionsConfig,
+    gateway: Option<Gateway>,
+    meters: BTreeMap<String, Arc<dyn Meter>>,
+    conditions: BTreeMap<String, Arc<dyn Condition>>,
+    audiences: Option<Arc<dyn AudienceResolver>>,
+}
+
+impl std::fmt::Debug for SubscriptionsBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubscriptionsBuilder")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SubscriptionsBuilder {
+    /// Charge invoices through this gateway.
+    #[must_use]
+    pub fn gateway(mut self, gateway: impl PaymentGateway + 'static) -> Self {
+        self.gateway = Some(Arc::new(gateway));
+        self
+    }
+
+    /// Measure feature `key` with `meter` instead of the usage table.
+    #[must_use]
+    pub fn meter(mut self, key: impl Into<String>, meter: impl Meter + 'static) -> Self {
+        self.meters.insert(key.into(), Arc::new(meter));
+        self
+    }
+
+    /// Register a named content-gate condition.
+    #[must_use]
+    pub fn condition(mut self, name: impl Into<String>, condition: impl Condition + 'static) -> Self {
+        self.conditions.insert(name.into(), Arc::new(condition));
+        self
+    }
+
+    /// Resolve subscribers' audiences for plan visibility.
+    #[must_use]
+    pub fn audiences(mut self, resolver: impl AudienceResolver + 'static) -> Self {
+        self.audiences = Some(Arc::new(resolver));
+        self
+    }
+
+    /// The service.
+    #[must_use]
+    pub fn build(self) -> Subscriptions {
+        let config = Arc::new(self.config);
+        Subscriptions {
+            inner: Arc::new(Inner {
+                store: Store::new(Arc::clone(&config)),
+                config,
+                gateway: self.gateway,
+                meters: self.meters,
+                conditions: self.conditions,
+                audiences: self.audiences,
+            }),
+        }
+    }
+}
+
+impl Subscriptions {
+    /// A builder for a service with `config`.
+    #[must_use]
+    pub fn builder(config: SubscriptionsConfig) -> SubscriptionsBuilder {
+        SubscriptionsBuilder {
+            config,
+            gateway: None,
+            meters: BTreeMap::new(),
+            conditions: BTreeMap::new(),
+            audiences: None,
+        }
+    }
+
+    /// A service with `config` and no hooks.
+    #[must_use]
+    pub fn new(config: SubscriptionsConfig) -> Self {
+        Self::builder(config).build()
+    }
+
+    /// The service registered by the provider (resolved from the container), else the one set
+    /// with [`set_global`](Self::set_global).
+    ///
+    /// # Errors
+    ///
+    /// Fails when neither exists.
+    pub async fn current() -> Result<Self> {
+        if laravel::context::Context::current().is_some()
+            && let Ok(service) = laravel::resolve::<Subscriptions>().await
+        {
+            return Ok((*service).clone());
+        }
+        GLOBAL.get().cloned().ok_or_else(|| {
+            SubscriptionError::Config(
+                "no Subscriptions service: register SubscriptionsServiceProvider or call Subscriptions::set_global"
+                    .into(),
+            )
+            .into()
+        })
+    }
+
+    /// Make this the service [`current`](Self::current) returns outside an application container.
+    /// Only the first call wins.
+    pub fn set_global(self) {
+        let _ = GLOBAL.set(self);
+    }
+
+    /// The configuration.
+    #[must_use]
+    pub fn config(&self) -> &SubscriptionsConfig {
+        &self.inner.config
+    }
+
+    /// The SQL repository.
+    #[must_use]
+    pub fn store(&self) -> &Store {
+        &self.inner.store
+    }
+
+    pub(crate) fn gateway(&self) -> Option<&Gateway> {
+        self.inner.gateway.as_ref()
+    }
+
+    pub(crate) fn meter(&self, key: &str) -> Option<&Arc<dyn Meter>> {
+        self.inner.meters.get(key)
+    }
+
+    pub(crate) fn condition(&self, name: &str) -> Option<&Arc<dyn Condition>> {
+        self.inner.conditions.get(name)
+    }
+
+    /// The realm's connection.
+    pub(crate) async fn connection(&self) -> Result<Connection> {
+        self.inner.store.connection().await
+    }
+
+    /// The current instant (travelable in tests).
+    pub(crate) fn now() -> Timestamp {
+        laravel::now().timestamp()
+    }
+
+    /// The subscriber's audiences, or none when no resolver is registered.
+    pub(crate) async fn audiences_of(&self, subscriber: &Subscriber) -> Vec<String> {
+        let Some(resolver) = &self.inner.audiences else {
+            #[cfg(feature = "tenancy")]
+            return crate::integrations::tenancy::default_audiences(subscriber).await;
+            #[cfg(not(feature = "tenancy"))]
+            return Vec::new();
+        };
+        match resolver.audiences(subscriber).await {
+            Ok(audiences) => audiences,
+            Err(error) => {
+                tracing::warn!(%error, %subscriber, "resolving the subscriber's audiences failed");
+                Vec::new()
+            }
+        }
+    }
+
+    // ----- caching -------------------------------------------------------------------------
+
+    async fn cache_store(&self) -> Option<laravel::cache::Repository> {
+        let cache = &self.inner.config.cache;
+        if !cache.enabled || laravel::context::Context::current().is_none() {
+            return None;
+        }
+        let store = match &cache.store {
+            Some(name) => laravel::cache::store(name),
+            None => laravel::cache::manager().default_store(),
+        };
+        match store {
+            Ok(store) => Some(store),
+            Err(error) => {
+                tracing::warn!(%error, "the subscriptions cache store is unavailable");
+                None
+            }
+        }
+    }
+
+    fn ttl(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.inner.config.cache.ttl_seconds.max(1))
+    }
+
+    async fn cache_prefix(&self) -> Result<String> {
+        Ok(format!(
+            "{}:{}",
+            self.inner.config.cache.prefix,
+            self.inner.store.realm_key().await?
+        ))
+    }
+
+    /// The catalog generation: part of every cache key, replaced by any catalog write.
+    async fn generation(&self, cache: &laravel::cache::Repository, prefix: &str) -> String {
+        let key = format!("{prefix}:generation");
+        match cache.get::<String>(&key).await {
+            Ok(Some(generation)) => generation,
+            _ => {
+                let generation = Self::now().as_nanosecond().to_string();
+                if let Err(error) = cache.put(&key, &generation, std::time::Duration::from_secs(86_400 * 30)).await {
+                    tracing::warn!(%error, "writing the subscriptions catalog generation failed");
+                }
+                generation
+            }
+        }
+    }
+
+    /// The realm's catalog (cached).
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database can't be read.
+    pub async fn catalog(&self) -> Result<Catalog> {
+        if let Some(cache) = self.cache_store().await {
+            let prefix = self.cache_prefix().await?;
+            let generation = self.generation(&cache, &prefix).await;
+            let key = format!("{prefix}:{generation}:catalog");
+            if let Ok(Some(catalog)) = cache.get::<Catalog>(&key).await {
+                return Ok(catalog);
+            }
+            let catalog = self.load_catalog().await?;
+            if let Err(error) = cache.put(&key, &catalog, self.ttl()).await {
+                tracing::warn!(%error, "caching the subscriptions catalog failed");
+            }
+            return Ok(catalog);
+        }
+        self.load_catalog().await
+    }
+
+    pub(crate) async fn load_catalog(&self) -> Result<Catalog> {
+        let connection = self.connection().await?;
+        let store = &self.inner.store;
+        let plans = store.plans(&connection, false).await?;
+        let ids: Vec<i64> = plans.iter().map(|plan| plan.id).collect();
+        Ok(Catalog {
+            categories: store.categories(&connection).await?,
+            prices: store.prices(&connection, &ids).await?,
+            plan_features: store.plan_features(&connection, &ids).await?,
+            features: store.features(&connection).await?,
+            plans,
+        })
+    }
+
+    pub(crate) async fn rows(&self, subscriber: &Subscriber) -> Result<SubscriberRows> {
+        if let Some(cache) = self.cache_store().await {
+            let prefix = self.cache_prefix().await?;
+            let generation = self.generation(&cache, &prefix).await;
+            let key = format!("{prefix}:{generation}:facts:{}", subscriber.cache_key());
+            if let Ok(Some(rows)) = cache.get::<SubscriberRows>(&key).await {
+                return Ok(rows);
+            }
+            let rows = self.load_rows(subscriber).await?;
+            if let Err(error) = cache.put(&key, &rows, self.ttl()).await {
+                tracing::warn!(%error, "caching subscription facts failed");
+            }
+            return Ok(rows);
+        }
+        self.load_rows(subscriber).await
+    }
+
+    pub(crate) async fn load_rows(&self, subscriber: &Subscriber) -> Result<SubscriberRows> {
+        let connection = self.connection().await?;
+        let store = &self.inner.store;
+        let subscriptions = store.current_subscriptions(&connection, subscriber).await?;
+        let ids: Vec<i64> = subscriptions.iter().map(|s| s.id).collect();
+        Ok(SubscriberRows {
+            addons: store.addons(&connection, &ids).await?,
+            overrides: store.overrides(&connection, subscriber).await?,
+            feature_trials: store.feature_trials(&connection, subscriber).await?,
+            trial_scopes: store.trial_scopes(&connection, subscriber).await?,
+            subscriptions,
+        })
+    }
+
+    /// Forget the cached facts of a subscriber. Never fails (invariant I8).
+    pub async fn forget_facts(&self, subscriber: &Subscriber) {
+        let Some(cache) = self.cache_store().await else {
+            return;
+        };
+        let Ok(prefix) = self.cache_prefix().await else {
+            return;
+        };
+        let generation = self.generation(&cache, &prefix).await;
+        let key = format!("{prefix}:{generation}:facts:{}", subscriber.cache_key());
+        if let Err(error) = cache.forget(&key).await {
+            tracing::warn!(%error, %subscriber, "forgetting subscription facts failed");
+        }
+    }
+
+    /// Start a new catalog generation, which invalidates every cached catalog and fact of the
+    /// realm. Never fails (invariant I8).
+    pub async fn flush_cache(&self) {
+        let Some(cache) = self.cache_store().await else {
+            return;
+        };
+        let Ok(prefix) = self.cache_prefix().await else {
+            return;
+        };
+        let key = format!("{prefix}:generation");
+        let generation = format!("{}-{}", Self::now().as_nanosecond(), std::process::id());
+        if let Err(error) = cache
+            .put(&key, &generation, std::time::Duration::from_secs(86_400 * 30))
+            .await
+        {
+            tracing::warn!(%error, "replacing the subscriptions catalog generation failed");
+        }
+    }
+
+    // ----- facts ---------------------------------------------------------------------------
+
+    /// The entitlement facts of a subscriber.
+    pub(crate) fn facts(&self, catalog: &Catalog, subscriber: &Subscriber, rows: &SubscriberRows) -> Facts {
+        let mut facts = Facts::empty(subscriber.clone());
+        for subscription in &rows.subscriptions {
+            let Some(plan) = catalog.plan_by_id(subscription.plan_id) else {
+                continue;
+            };
+            let addons = rows
+                .addons
+                .iter()
+                .filter(|addon| addon.subscription_id == subscription.id)
+                .filter_map(|addon| {
+                    catalog.plan_by_id(addon.plan_id).map(|plan| AddonFacts {
+                        addon: addon.clone(),
+                        plan: catalog.plan_facts(plan),
+                    })
+                })
+                .collect();
+            facts.subscriptions.push(SubscriptionFacts {
+                subscription: subscription.clone(),
+                plan: catalog.plan_facts(plan),
+                addons,
+            });
+        }
+        facts.overrides.clone_from(&rows.overrides);
+        facts.feature_trials.clone_from(&rows.feature_trials);
+        facts.used_trial_scopes.clone_from(&rows.trial_scopes);
+        facts.fallback = self
+            .inner
+            .config
+            .fallback_plans
+            .get(&subscriber.kind)
+            .and_then(|family| catalog.latest(family))
+            .map(|plan| catalog.plan_facts(plan));
+        facts
+    }
+
+    /// Whether `plan` is offered to `subscriber` (invariant I4): active, the newest version, a base
+    /// plan, offered to the subscriber's type, and to one of its audiences (or to every audience);
+    /// a private plan only to its owner. `listing` also requires the plan to be public. A plan the
+    /// subscriber currently holds is always offered (renewals never dead-end).
+    pub(crate) fn offered(
+        plan: &Plan,
+        subscriber: &Subscriber,
+        audiences: &[String],
+        held_plan_ids: &[i64],
+        kind: PlanKind,
+        listing: bool,
+    ) -> bool {
+        if held_plan_ids.contains(&plan.id) {
+            return plan.is_active;
+        }
+        if !plan.is_active || !plan.is_latest || plan.kind != kind {
+            return false;
+        }
+        if let Some(owner) = &plan.owner {
+            return owner == subscriber;
+        }
+        if listing && !plan.is_public {
+            return false;
+        }
+        if !plan.subscriber_types.iter().any(|kind| *kind == subscriber.kind) {
+            return false;
+        }
+        plan.all_audiences || plan.audiences.iter().any(|audience| audiences.contains(audience))
+    }
+
+    // ----- writes --------------------------------------------------------------------------
+
+    /// Write an audit row now (inside the transaction) and queue the event for after the commit.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn emit(
+        &self,
+        connection: &Connection,
+        outbox: &mut Outbox,
+        kind: EventKind,
+        subscriber: &Subscriber,
+        subscription_id: Option<i64>,
+        from: Option<crate::model::Status>,
+        to: Option<crate::model::Status>,
+        data: Json,
+        actor: Option<&str>,
+    ) -> Result<()> {
+        let now = Self::now();
+        self.inner
+            .store
+            .insert_audit(
+                connection,
+                &AuditEntry {
+                    id: 0,
+                    subscriber: subscriber.clone(),
+                    subscription_id,
+                    event: kind.as_str().to_owned(),
+                    from_status: from.map(|s| s.as_str().to_owned()),
+                    to_status: to.map(|s| s.as_str().to_owned()),
+                    actor: actor.map(str::to_owned),
+                    data: data.clone(),
+                    created_at: now,
+                },
+            )
+            .await?;
+        outbox.touch(subscriber);
+        outbox.records.push(Record {
+            kind,
+            subscriber: subscriber.clone(),
+            subscription_id,
+            from,
+            to,
+            data,
+            occurred_at: now,
+        });
+        Ok(())
+    }
+
+    /// Run the outbox once the surrounding transaction (ours, or the caller's) commits:
+    /// invalidate caches, then dispatch events. Never fails (invariant I8).
+    pub(crate) async fn flush(&self, outbox: Outbox) {
+        if outbox.records.is_empty() && outbox.subscribers.is_empty() && !outbox.catalog {
+            return;
+        }
+        let service = self.clone();
+        let work = move || async move {
+            if outbox.catalog {
+                service.flush_cache().await;
+            }
+            for subscriber in &outbox.subscribers {
+                service.forget_facts(subscriber).await;
+            }
+            for record in &outbox.records {
+                record.dispatch().await;
+            }
+            Ok(())
+        };
+        if laravel::context::Context::current().is_none() {
+            let _ = work().await;
+            return;
+        }
+        if let Err(error) = laravel::db::after_commit(work).await {
+            tracing::warn!(%error, "running subscriptions after-commit work failed");
+        }
+    }
+
+    /// Run `body` in a transaction on the realm's connection, then the outbox after the commit.
+    pub(crate) async fn write<T, F>(&self, body: F) -> Result<T>
+    where
+        F: AsyncFnOnce(&Connection, &mut Outbox) -> Result<T>,
+    {
+        let connection = self.connection().await?;
+        let mut outbox = Outbox::default();
+        let value = connection
+            .transaction(async |_tx| body(&connection, &mut outbox).await)
+            .await?;
+        self.flush(outbox).await;
+        Ok(value)
+    }
+}
