@@ -4,6 +4,25 @@ All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-17
+
+### Changed
+
+- **Requires `laravel-rust` 0.4** (was 0.3), and with the optional features
+  `laravel-rust-tenants` 0.5 (was 0.4) and `laravel-rust-moneyable` 0.2 (was 0.1). Cargo can't
+  build one application against two `laravel-rust` versions, so this is a breaking release:
+  applications that stay on `laravel-rust` 0.3 keep `laravel-rust-subscriptions` 0.2. The crate's
+  own API and tables are unchanged.
+
+### Upgrading from 0.2
+
+1. In `Cargo.toml`, set `laravel-rust = "=0.4.0"` and
+   `subscriptions = { package = "laravel-rust-subscriptions", version = "0.3", ... }`. If you name
+   them directly, also `laravel-rust-tenants = "0.5"` and
+   `money = { package = "laravel-rust-moneyable", version = "0.2" }`.
+2. Work through the [Laravel Rust 0.4 upgrade guide](https://github.com/laravel/rust-framework/blob/v0.4.0/docs/upgrade.md#v0-4-0)
+   for your own code. No migration is needed for this crate's tables.
+
 ## [0.2.0] - 2026-12-17
 
 Existing data behaves differently in two common setups (see "Upgrading from 0.1.2" below), so this

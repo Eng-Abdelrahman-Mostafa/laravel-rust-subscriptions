@@ -62,16 +62,16 @@ Main points:
 
 ```toml
 [dependencies]
-laravel-rust = "=0.3.0"
+laravel-rust = "=0.4.0"
 # The library is named `subscriptions`; the rename keeps `use subscriptions::...` explicit.
-subscriptions = { package = "laravel-rust-subscriptions", version = "0.2", features = ["postgres"] }
+subscriptions = { package = "laravel-rust-subscriptions", version = "0.3", features = ["postgres"] }
 ```
 
 | Feature | What it adds |
 | --- | --- |
 | `postgres` (default), `sqlite`, `mysql` | Database drivers |
-| `tenancy` | `laravel-rust-tenants` 0.4: tenants as subscribers, realms, `process_tenants` |
-| `money` | `laravel-rust-moneyable` 0.1: currency validation and `Money`-typed prices and invoices |
+| `tenancy` | `laravel-rust-tenants` 0.5: tenants as subscribers, realms, `process_tenants` |
+| `money` | `laravel-rust-moneyable` 0.2: currency validation and `Money`-typed prices and invoices |
 
 Register the provider. It adds the service, the migrations and the console commands:
 
