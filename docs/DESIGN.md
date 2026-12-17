@@ -21,18 +21,49 @@ The pure core has no I/O and takes `now` as an argument, so every rule is unit-t
 database. The service loads *facts* (rows), derives state with the pure core using
 `laravel::now()` (I1, I10), and writes through the store.
 
-## Subscribers and realms (R1, R2, R47)
+## Subscribers, owners and scopes (R1, R2, R47)
 
 - `Subscriber { kind: String, id: String }`; `AsSubscriber` turns application types into one.
-- `Realm` chooses the connection explicitly:
-  - `Realm::Named(name)` — a configured connection.
-  - `Realm::Default` — the scoped default connection at call time (inside a tenant scope of the
-    tenancy package this is the tenant's database: the student-plans realm).
-  - `tenancy` feature: `Realm::Central` (the tenancy central connection, SaaS plans) and
-    `Realm::Tenant` (requires a current tenant; outside one every call fails closed).
-- The cache namespace includes the realm, and for `Tenant` the tenant id (I8).
-- Migrations: `subscriptions::migrations::all()` — add them to the central set, the tenant set, or
-  both. Table names come from `SubscriptionsConfig::table_prefix` (default `subs_`).
+- An *owner* is whose records a row is: `Owner::Central` (`tenant_id = ''`) or
+  `Owner::Tenant(id)`. Every table has `tenant_id`, and every unique key starts with it, so two
+  owners can use the same plan keys, invoice idempotency keys and payment references.
+- A `Subscriptions` handle works in one `Scope` (`Current`, `Central`, `Tenant(id)`); `scoped`,
+  `central` and `for_tenant` return a handle on the same shared state in another scope.
+- Every public call runs through `Subscriptions::enter`: it resolves the owner's effective
+  configuration (see Settings), puts it in a task-local for the call, and runs the body inside
+  `scope.run` unless the task is already there. The body is only polled inside the scope, so the
+  connections it asks for are the scope's (a tenant's database with database isolation). Nested
+  calls in the same scope reuse the task-local instead of resolving again.
+- `Store` holds the scope and adds `tenant_id = owner` to every `WHERE` and every `INSERT`,
+  including the four hand-written statements (superseding, paging current subscriptions, feature
+  trial uses, usage increments).
+- `Realm` now only picks the default scope and, for `Named`, the connection:
+  - `Realm::Named(name)` — that connection, whatever the scope.
+  - `Realm::Default` — `Scope::Current`, on the scope's default connection.
+  - `tenancy` feature: `Realm::Central` — `Scope::Central` on tenancy's central connection (a
+    central-realm handle moved to a tenant uses the tenant's connection); `Realm::Tenant` —
+    `Scope::Current`, refusing to run in central context (fails closed), while `.central()` and
+    `.for_tenant(id)` still work.
+- The cache namespace is the connection name and the owner (I8).
+- Migrations: `migrations::central()` / `migrations::tenant()` (the same set) and the opt-in
+  `migrations::settings_table()`. `2026_12_17_000006` adds the column and the per-owner keys;
+  run in a tenant scope on a connection other than the central one, it marks the existing rows
+  with the tenant id, otherwise they stay central. Table names come from
+  `SubscriptionsConfig::table_prefix` (default `subs_`).
+
+## Settings
+
+- `SubscriptionsSettings` is `SubscriptionsConfig`; `SubscriptionsConfig::apply(&Map)` applies a
+  JSON object of overrides atomically (all or nothing, an error names the key) and
+  `SubscriptionsSettings::resolve(&scope)` / `resolve_with` layer the configuration, the central
+  values of the `SettingsProviders` (group `subscriptions`) and the tenant's unlocked values.
+- The service reads the effective configuration of the call's owner (`effective_config`) wherever
+  a policy applies: trial availability and length, grace and suspension snapshotted on the
+  subscription, reminder and dunning stages, auto-renew and period caps, invoice numbers, the
+  timezone of period boundaries, the display locale, fallback plans and the HTTP statuses of the
+  middleware. `Subscriptions::config()` stays the base configuration.
+- `error_response` is synchronous (exception handlers call it), so outside a service call it uses
+  the base HTTP statuses.
 
 ## Tables
 
@@ -54,6 +85,9 @@ database. The service loads *facts* (rows), derives state with the pure core usi
 | `subs_payments` | R44, R45 — unique `reference` (I7) |
 | `subs_events` | R27 audit trail |
 | `subs_gated_items` / `subs_item_overrides` | R36–R40 |
+
+Every table also has `tenant_id` (indexed, `''` for the central application); the unique keys
+above are per owner (`(tenant_id, …)`, named `<table>_owner_uq`).
 
 Timestamps are UTC instants (`Value::Timestamp`); amounts are `BIGINT` minor units.
 
