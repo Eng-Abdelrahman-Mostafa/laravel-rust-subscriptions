@@ -268,7 +268,7 @@ rounds in minor units half away from zero, as the money crate does.
 its `tenant_type` as the audience for plan visibility, central-scope execution for SaaS
 subscriptions, and per-tenant connection for student plans.
 
-**R48. `money` feature** (`laravel-rust-moneyable = "0.1"`, lib `money`): see R46.
+**R48. `money` feature** (`laravel-rust-moneyable = "0.2"`, lib `money`): see R46.
 
 **R49. Payment** via the trait in R44 (no dependency on egypay).
 
