@@ -31,6 +31,9 @@ use serde_json::{Map, Value};
 use crate::error::Result;
 use crate::scope::Owner;
 
+/// The settings group of this crate: providers are asked for `subscriptions`.
+pub const GROUP: &str = "subscriptions";
+
 /// One stored value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -432,8 +435,8 @@ mod database {
     use serde_json::Value;
 
     use super::{SettingValue, SettingsMap, SettingsProvider};
-    use crate::scope::{Owner, Scope};
     use crate::error::{Result, SubscriptionError};
+    use crate::scope::{Owner, Scope};
 
     /// Where [`DatabaseSettings`] keeps a tenant's rows.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -778,8 +781,18 @@ mod tests {
             .with(
                 StaticSettings::new()
                     .set(Owner::Central, "subscriptions", "timezone", json!("UTC"))
-                    .lock(Owner::Central, "subscriptions", "trials_enabled", json!(true))
-                    .set(tenant("7"), "subscriptions", "timezone", json!("Africa/Cairo"))
+                    .lock(
+                        Owner::Central,
+                        "subscriptions",
+                        "trials_enabled",
+                        json!(true),
+                    )
+                    .set(
+                        tenant("7"),
+                        "subscriptions",
+                        "timezone",
+                        json!("Africa/Cairo"),
+                    )
                     .set(tenant("7"), "subscriptions", "trials_enabled", json!(false)),
             )
             .with(EnvSettings::from_vars([
@@ -789,17 +802,26 @@ mod tests {
                 ("SUBSCRIPTIONS__AUTO_RENEW", "true"),
                 ("OTHER__LOCALE", "xx"),
             ]));
-        let central = providers.resolve(&Owner::Central, "subscriptions").await.unwrap();
+        let central = providers
+            .resolve(&Owner::Central, "subscriptions")
+            .await
+            .unwrap();
         assert_eq!(central["timezone"], json!("UTC"));
         assert_eq!(central["locale"], json!("ar"));
         assert_eq!(central["auto_renew"], json!(true));
 
-        let seven = providers.resolve(&tenant("7"), "subscriptions").await.unwrap();
+        let seven = providers
+            .resolve(&tenant("7"), "subscriptions")
+            .await
+            .unwrap();
         assert_eq!(seven["timezone"], json!("Africa/Cairo"));
         assert_eq!(seven["locale"], json!("en"));
         assert_eq!(seven["trials_enabled"], json!(true), "locked centrally");
 
-        let nine = providers.resolve(&tenant("9"), "subscriptions").await.unwrap();
+        let nine = providers
+            .resolve(&tenant("9"), "subscriptions")
+            .await
+            .unwrap();
         assert_eq!(nine["timezone"], json!("UTC"), "falls back to central");
         assert!(
             providers

@@ -40,6 +40,7 @@ use serde_json::{Value as Json_, json};
 use crate::entitlement::{Decision, Reason};
 use crate::error::{Result, SubscriptionError};
 use crate::lifecycle::Derived;
+use crate::scope::Scope;
 use crate::service::Subscriptions;
 use crate::subscriber::Subscriber;
 use crate::subscribing::DEFAULT_SLOT;
@@ -132,6 +133,7 @@ impl SubscriberResolver for CurrentTenant {
 struct Setup {
     service: Option<Subscriptions>,
     resolver: Arc<dyn SubscriberResolver>,
+    scope: Option<Scope>,
 }
 
 impl Default for Setup {
@@ -139,16 +141,21 @@ impl Default for Setup {
         Self {
             service: None,
             resolver: Arc::new(AuthenticatedUser::default()),
+            scope: None,
         }
     }
 }
 
 impl Setup {
     async fn service(&self) -> Result<Subscriptions> {
-        match &self.service {
-            Some(service) => Ok(service.clone()),
-            None => Subscriptions::current().await,
-        }
+        let service = match &self.service {
+            Some(service) => service.clone(),
+            None => Subscriptions::current().await?,
+        };
+        Ok(match &self.scope {
+            Some(scope) => service.scoped(scope.clone()),
+            None => service,
+        })
     }
 
     /// The subscriber: one an earlier middleware stored in the request, else the resolver's.
@@ -181,6 +188,15 @@ macro_rules! setup_methods {
         pub fn users(self, kind: impl Into<String>) -> Self {
             self.resolver(AuthenticatedUser::new(kind))
         }
+
+        /// Check against this scope's plans and subscriptions instead of the service's: with
+        /// `Scope::Central` and the [`CurrentTenant`] resolver, a tenant's route is gated on the
+        /// plan the tenant bought from the platform.
+        #[must_use]
+        pub fn scope(mut self, scope: Scope) -> Self {
+            self.setup.scope = Some(scope);
+            self
+        }
     };
 }
 
@@ -203,7 +219,7 @@ pub fn decision_denial(
     requested: i64,
     lifecycle: Option<&Derived>,
 ) -> Response {
-    let http = &service.config().http;
+    let http = service.effective_config().http.clone();
     let (status, code, message) = match decision.reason {
         Some(Reason::QuotaExceeded) => (
             http.quota_exceeded,
@@ -252,7 +268,7 @@ pub fn decision_denial(
 #[must_use]
 pub fn error_response(service: &Subscriptions, error: &laravel::Error) -> Option<Response> {
     let error = crate::error::as_subscription_error(error)?;
-    let http = &service.config().http;
+    let http = service.effective_config().http.clone();
     let response = match error {
         SubscriptionError::QuotaExceeded {
             feature,
@@ -313,7 +329,7 @@ async fn default_lifecycle(service: &Subscriptions, subscriber: &Subscriber) -> 
 
 fn unknown_subscriber(service: &Subscriptions) -> Response {
     denial(
-        service.config().http.subscriber_unknown,
+        service.effective_config().http.subscriber_unknown,
         codes::SUBSCRIBER_UNKNOWN,
         "Sign in to use this feature.",
         json!({}),
@@ -353,19 +369,25 @@ impl RequireFeature {
     async fn run(self, mut request: Request, next: Next) -> Result<Response> {
         let service = self.setup.service().await?;
         let Some(subscriber) = self.setup.subscriber(&request).await? else {
-            return Ok(unknown_subscriber(&service));
+            return service
+                .enter(async { Ok(unknown_subscriber(&service)) })
+                .await;
         };
         let decision = service
             .check_amount(&subscriber, &self.feature, self.amount)
             .await?;
         if !decision.allowed {
             let lifecycle = default_lifecycle(&service, &subscriber).await;
-            return Ok(decision_denial(
-                &service,
-                &decision,
-                self.amount,
-                lifecycle.as_ref(),
-            ));
+            return service
+                .enter(async {
+                    Ok(decision_denial(
+                        &service,
+                        &decision,
+                        self.amount,
+                        lifecycle.as_ref(),
+                    ))
+                })
+                .await;
         }
         request.extensions_mut().insert(subscriber);
         request.extensions_mut().insert(decision);
@@ -428,7 +450,9 @@ impl ConsumeFeature {
     async fn run(self, mut request: Request, next: Next) -> Result<Response> {
         let service = self.setup.service().await?;
         let Some(subscriber) = self.setup.subscriber(&request).await? else {
-            return Ok(unknown_subscriber(&service));
+            return service
+                .enter(async { Ok(unknown_subscriber(&service)) })
+                .await;
         };
         let key = self
             .idempotency_header
@@ -440,12 +464,16 @@ impl ConsumeFeature {
             .await?;
         if !decision.allowed {
             let lifecycle = default_lifecycle(&service, &subscriber).await;
-            return Ok(decision_denial(
-                &service,
-                &decision,
-                self.amount,
-                lifecycle.as_ref(),
-            ));
+            return service
+                .enter(async {
+                    Ok(decision_denial(
+                        &service,
+                        &decision,
+                        self.amount,
+                        lifecycle.as_ref(),
+                    ))
+                })
+                .await;
         }
         request.extensions_mut().insert(subscriber.clone());
         request.extensions_mut().insert(decision);
@@ -523,7 +551,9 @@ impl RequireSubscription {
     async fn run(self, mut request: Request, next: Next) -> Result<Response> {
         let service = self.setup.service().await?;
         let Some(subscriber) = self.setup.subscriber(&request).await? else {
-            return Ok(unknown_subscriber(&service));
+            return service
+                .enter(async { Ok(unknown_subscriber(&service)) })
+                .await;
         };
         let views = service.subscriptions_of(&subscriber).await?;
         let matching: Vec<_> = views
@@ -541,7 +571,7 @@ impl RequireSubscription {
                         .any(|p| *p == v.plan.family || *p == v.plan.key)
             })
             .collect();
-        let http = &service.config().http;
+        let http = service.settings().await?.http.clone();
         if let Some(view) = matching.iter().find(|v| v.state.entitled) {
             request.extensions_mut().insert(subscriber);
             request.extensions_mut().insert(view.state.clone());

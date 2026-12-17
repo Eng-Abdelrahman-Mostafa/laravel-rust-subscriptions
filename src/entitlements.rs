@@ -196,7 +196,7 @@ impl Subscriptions {
         let window = window(
             grant.reset_period,
             now,
-            &self.config().timezone,
+            &self.effective_config().timezone,
             grant.cycle,
         )?;
         let used = match self.meter(&feature.key) {
@@ -244,7 +244,7 @@ impl Subscriptions {
             decision.upsell = self.upsell(catalog, feature, facts).await;
             decision.trial = TrialOffer {
                 available: feature.has_trial()
-                    && self.config().trials_enabled
+                    && self.effective_config().trials_enabled
                     && !facts
                         .feature_trials
                         .iter()
@@ -327,7 +327,8 @@ impl Subscriptions {
     ///
     /// Fails when the database can't be read; callers deny on error (invariant I3).
     pub async fn check(&self, subscriber: &Subscriber, feature: &str) -> Result<Decision> {
-        self.check_amount(subscriber, feature, 1).await
+        self.enter(async move { self.check_amount(subscriber, feature, 1).await })
+            .await
     }
 
     /// The decision for `amount` more units.
@@ -341,10 +342,13 @@ impl Subscriptions {
         feature: &str,
         amount: i64,
     ) -> Result<Decision> {
-        let (catalog, _, facts) = self.facts_for(subscriber).await?;
-        let connection = self.connection().await?;
-        self.decide(&connection, &catalog, &facts, feature, amount, Self::now())
-            .await
+        self.enter(async move {
+            let (catalog, _, facts) = self.facts_for(subscriber).await?;
+            let connection = self.connection().await?;
+            self.decide(&connection, &catalog, &facts, feature, amount, Self::now())
+                .await
+        })
+        .await
     }
 
     /// Whether the subscriber can use one more unit of the feature. Any error denies.
@@ -364,14 +368,17 @@ impl Subscriptions {
     ///
     /// Fails when the database can't be read.
     pub async fn remaining(&self, subscriber: &Subscriber, feature: &str) -> Result<Option<i64>> {
-        let decision = self.check_amount(subscriber, feature, 0).await?;
-        if decision.source.is_none() {
-            return Ok(Some(0));
-        }
-        if decision.unlimited {
-            return Ok(None);
-        }
-        Ok(Some(decision.remaining.unwrap_or(0)))
+        self.enter(async move {
+            let decision = self.check_amount(subscriber, feature, 0).await?;
+            if decision.source.is_none() {
+                return Ok(Some(0));
+            }
+            if decision.unlimited {
+                return Ok(None);
+            }
+            Ok(Some(decision.remaining.unwrap_or(0)))
+        })
+        .await
     }
 
     /// The usage of a feature in its current window.
@@ -380,11 +387,14 @@ impl Subscriptions {
     ///
     /// Fails when the feature is unknown or the database can't be read.
     pub async fn usage(&self, subscriber: &Subscriber, feature: &str) -> Result<i64> {
-        let decision = self.check_amount(subscriber, feature, 0).await?;
-        if decision.reason == Some(Reason::UnknownFeature) {
-            return Err(SubscriptionError::FeatureNotFound(feature.to_owned()).into());
-        }
-        Ok(decision.used.unwrap_or(0))
+        self.enter(async move {
+            let decision = self.check_amount(subscriber, feature, 0).await?;
+            if decision.reason == Some(Reason::UnknownFeature) {
+                return Err(SubscriptionError::FeatureNotFound(feature.to_owned()).into());
+            }
+            Ok(decision.used.unwrap_or(0))
+        })
+        .await
     }
 
     /// Use `amount` units of a feature, atomically (requirement R31, invariant I15): with a `block`
@@ -403,13 +413,16 @@ impl Subscriptions {
         amount: i64,
         idempotency_key: Option<&str>,
     ) -> Result<Decision> {
-        let decision = self
-            .try_consume(subscriber, feature, amount, idempotency_key)
-            .await?;
-        if decision.allowed {
-            return Ok(decision);
-        }
-        Err(denial_error(&decision, amount).into())
+        self.enter(async move {
+            let decision = self
+                .try_consume(subscriber, feature, amount, idempotency_key)
+                .await?;
+            if decision.allowed {
+                return Ok(decision);
+            }
+            Err(denial_error(&decision, amount).into())
+        })
+        .await
     }
 
     /// Like [`consume`](Self::consume), returning the decision (with `allowed = false` and the
@@ -425,6 +438,7 @@ impl Subscriptions {
         amount: i64,
         idempotency_key: Option<&str>,
     ) -> Result<Decision> {
+        self.enter(async move {
         if amount < 1 {
             return Err(SubscriptionError::Invalid("consume at least 1 unit".into()).into());
         }
@@ -488,7 +502,7 @@ impl Subscriptions {
                     outbox.touch(subscriber);
                     return Ok(true);
                 }
-                let window = window(grant.reset_period, now, &self.config().timezone, grant.cycle)?;
+                let window = window(grant.reset_period, now, &self.effective_config().timezone, grant.cycle)?;
                 if let Some(key) = idempotency_key
                     && !store
                         .insert_usage_record(connection, subscriber, feature.id, Some(key), amount, &window.key, grant.subscription_id, now)
@@ -572,6 +586,8 @@ impl Subscriptions {
             decision.upsell = None;
         }
         Ok(decision)
+    })
+        .await
     }
 
     async fn facts_from_db(
@@ -596,37 +612,40 @@ impl Subscriptions {
         feature_key: &str,
         amount: i64,
     ) -> Result<()> {
-        let (catalog, _, facts) = self.facts_for(subscriber).await?;
-        let feature = catalog
-            .feature(feature_key)
-            .cloned()
-            .ok_or_else(|| SubscriptionError::FeatureNotFound(feature_key.to_owned()))?;
-        let now = Self::now();
-        let (reset, cycle) = match resolve(&catalog.registry(), &facts, feature_key, now) {
-            Resolution::Granted(grant) => (grant.reset_period, grant.cycle),
-            Resolution::Denied(_) => (feature.reset_period, None),
-        };
-        let window = window(reset, now, &self.config().timezone, cycle)?;
-        self.write_retrying(async |connection, _outbox| {
-            let (used, _) = self
-                .store()
-                .usage(connection, subscriber, feature.id, &window.key)
-                .await?;
-            let give_back = amount.clamp(0, used);
-            if give_back > 0 {
-                self.store()
-                    .add_usage(
-                        connection,
-                        subscriber,
-                        feature.id,
-                        &window.key,
-                        -give_back,
-                        None,
-                        now,
-                    )
+        self.enter(async move {
+            let (catalog, _, facts) = self.facts_for(subscriber).await?;
+            let feature = catalog
+                .feature(feature_key)
+                .cloned()
+                .ok_or_else(|| SubscriptionError::FeatureNotFound(feature_key.to_owned()))?;
+            let now = Self::now();
+            let (reset, cycle) = match resolve(&catalog.registry(), &facts, feature_key, now) {
+                Resolution::Granted(grant) => (grant.reset_period, grant.cycle),
+                Resolution::Denied(_) => (feature.reset_period, None),
+            };
+            let window = window(reset, now, &self.effective_config().timezone, cycle)?;
+            self.write_retrying(async |connection, _outbox| {
+                let (used, _) = self
+                    .store()
+                    .usage(connection, subscriber, feature.id, &window.key)
                     .await?;
-            }
-            Ok(())
+                let give_back = amount.clamp(0, used);
+                if give_back > 0 {
+                    self.store()
+                        .add_usage(
+                            connection,
+                            subscriber,
+                            feature.id,
+                            &window.key,
+                            -give_back,
+                            None,
+                            now,
+                        )
+                        .await?;
+                }
+                Ok(())
+            })
+            .await
         })
         .await
     }
@@ -643,6 +662,7 @@ impl Subscriptions {
         feature_key: &str,
         value: i64,
     ) -> Result<()> {
+        self.enter(async move {
         if value < 0 {
             return Err(SubscriptionError::Invalid("usage can't be negative".into()).into());
         }
@@ -659,7 +679,7 @@ impl Subscriptions {
         let (reset, cycle) = grant
             .as_ref()
             .map_or((feature.reset_period, None), |g| (g.reset_period, g.cycle));
-        let window = window(reset, now, &self.config().timezone, cycle)?;
+        let window = window(reset, now, &self.effective_config().timezone, cycle)?;
         self.write_retrying(async |connection, outbox| {
             let store = self.store();
             store.ensure_usage(connection, subscriber, feature.id, &window, now).await?;
@@ -689,6 +709,8 @@ impl Subscriptions {
             Ok(())
         })
         .await
+    })
+        .await
     }
 
     /// Override a feature for one subscriber (requirement R17).
@@ -702,6 +724,7 @@ impl Subscriptions {
         feature_key: &str,
         grant: OverrideGrant,
     ) -> Result<FeatureOverride> {
+        self.enter(async move {
         if matches!(grant.mode, OverrideMode::Add | OverrideMode::Set) && grant.value.is_none() {
             return Err(SubscriptionError::Invalid(
                 "`add` and `set` overrides need a value".into(),
@@ -749,6 +772,8 @@ impl Subscriptions {
             Ok(row)
         })
         .await
+    })
+        .await
     }
 
     /// Remove an override.
@@ -757,29 +782,32 @@ impl Subscriptions {
     ///
     /// Fails when the subscriber has no override with this id.
     pub async fn revoke(&self, subscriber: &Subscriber, override_id: i64) -> Result<()> {
-        self.write(async |connection, outbox| {
-            if self
-                .store()
-                .delete_override(connection, subscriber, override_id)
-                .await?
-                == 0
-            {
-                return Err(SubscriptionError::Invalid(format!(
-                    "override #{override_id} not found"
-                ))
-                .into());
-            }
-            self.emit(
-                connection,
-                outbox,
-                EventKind::OverrideChanged,
-                subscriber,
-                None,
-                None,
-                None,
-                json!({"override_id": override_id, "removed": true}),
-                None,
-            )
+        self.enter(async move {
+            self.write(async |connection, outbox| {
+                if self
+                    .store()
+                    .delete_override(connection, subscriber, override_id)
+                    .await?
+                    == 0
+                {
+                    return Err(SubscriptionError::Invalid(format!(
+                        "override #{override_id} not found"
+                    ))
+                    .into());
+                }
+                self.emit(
+                    connection,
+                    outbox,
+                    EventKind::OverrideChanged,
+                    subscriber,
+                    None,
+                    None,
+                    None,
+                    json!({"override_id": override_id, "removed": true}),
+                    None,
+                )
+                .await
+            })
             .await
         })
         .await
@@ -791,8 +819,11 @@ impl Subscriptions {
     ///
     /// Fails on a database error.
     pub async fn overrides(&self, subscriber: &Subscriber) -> Result<Vec<FeatureOverride>> {
-        let connection = self.connection().await?;
-        self.store().overrides(&connection, subscriber).await
+        self.enter(async move {
+            let connection = self.connection().await?;
+            self.store().overrides(&connection, subscriber).await
+        })
+        .await
     }
 
     /// Start a feature trial (requirement R20): once per subscriber and feature, for the feature's
@@ -807,51 +838,52 @@ impl Subscriptions {
         subscriber: &Subscriber,
         feature_key: &str,
     ) -> Result<FeatureTrial> {
-        let (catalog, _, facts) = self.facts_for(subscriber).await?;
-        let feature = catalog
-            .feature(feature_key)
-            .cloned()
-            .ok_or_else(|| SubscriptionError::FeatureNotFound(feature_key.to_owned()))?;
-        if !feature.has_trial() || !self.config().trials_enabled {
-            return Err(SubscriptionError::NoTrial(feature.key.clone()).into());
-        }
-        if facts
-            .feature_trials
-            .iter()
-            .any(|t| t.feature_id == feature.id)
-        {
-            return Err(SubscriptionError::TrialUsed(feature.key.clone()).into());
-        }
-        if let Resolution::Granted(_) =
-            resolve(&catalog.registry(), &facts, feature_key, Self::now())
-        {
-            return Err(SubscriptionError::Invalid(format!(
-                "the subscriber already has `{feature_key}`"
-            ))
-            .into());
-        }
-        self.write(async |connection, outbox| {
-            let now = Self::now();
-            let trial = FeatureTrial {
-                id: 0,
-                subscriber: subscriber.clone(),
-                feature_id: feature.id,
-                started_at: now,
-                ends_at: feature
-                    .trial_days
-                    .map(|days| add_days(now, days))
-                    .transpose()?,
-                uses_limit: feature.trial_uses,
-                uses: 0,
-            };
-            if !self
-                .store()
-                .insert_feature_trial(connection, &trial)
-                .await?
+        self.enter(async move {
+            let (catalog, _, facts) = self.facts_for(subscriber).await?;
+            let feature = catalog
+                .feature(feature_key)
+                .cloned()
+                .ok_or_else(|| SubscriptionError::FeatureNotFound(feature_key.to_owned()))?;
+            if !feature.has_trial() || !self.effective_config().trials_enabled {
+                return Err(SubscriptionError::NoTrial(feature.key.clone()).into());
+            }
+            if facts
+                .feature_trials
+                .iter()
+                .any(|t| t.feature_id == feature.id)
             {
                 return Err(SubscriptionError::TrialUsed(feature.key.clone()).into());
             }
-            self.emit(
+            if let Resolution::Granted(_) =
+                resolve(&catalog.registry(), &facts, feature_key, Self::now())
+            {
+                return Err(SubscriptionError::Invalid(format!(
+                    "the subscriber already has `{feature_key}`"
+                ))
+                .into());
+            }
+            self.write(async |connection, outbox| {
+                let now = Self::now();
+                let trial = FeatureTrial {
+                    id: 0,
+                    subscriber: subscriber.clone(),
+                    feature_id: feature.id,
+                    started_at: now,
+                    ends_at: feature
+                        .trial_days
+                        .map(|days| add_days(now, days))
+                        .transpose()?,
+                    uses_limit: feature.trial_uses,
+                    uses: 0,
+                };
+                if !self
+                    .store()
+                    .insert_feature_trial(connection, &trial)
+                    .await?
+                {
+                    return Err(SubscriptionError::TrialUsed(feature.key.clone()).into());
+                }
+                self.emit(
                 connection,
                 outbox,
                 EventKind::FeatureTrialStarted,
@@ -863,14 +895,16 @@ impl Subscriptions {
                 None,
             )
             .await?;
-            let stored = self
-                .store()
-                .feature_trials(connection, subscriber)
-                .await?
-                .into_iter()
-                .find(|t| t.feature_id == feature.id)
-                .unwrap_or(trial);
-            Ok(stored)
+                let stored = self
+                    .store()
+                    .feature_trials(connection, subscriber)
+                    .await?
+                    .into_iter()
+                    .find(|t| t.feature_id == feature.id)
+                    .unwrap_or(trial);
+                Ok(stored)
+            })
+            .await
         })
         .await
     }
@@ -881,55 +915,58 @@ impl Subscriptions {
     ///
     /// Fails when the database can't be read.
     pub async fn snapshot(&self, subscriber: &Subscriber) -> Result<Snapshot> {
-        let (catalog, rows, facts) = self.facts_for(subscriber).await?;
-        let connection = self.connection().await?;
-        let now = Self::now();
-        let mut features = BTreeMap::new();
-        let mut enabled = Vec::new();
-        let mut map = BTreeMap::new();
-        let mut ordered: Vec<&Feature> = catalog.features.iter().collect();
-        ordered.sort_by_key(|f| (f.sort_order, f.id));
-        for feature in ordered {
-            let decision = self
-                .decide(&connection, &catalog, &facts, &feature.key, 1, now)
-                .await?;
-            if decision.source.is_some() {
-                enabled.push(feature.key.clone());
-                map.insert(feature.key.clone(), true);
+        self.enter(async move {
+            let (catalog, rows, facts) = self.facts_for(subscriber).await?;
+            let connection = self.connection().await?;
+            let now = Self::now();
+            let mut features = BTreeMap::new();
+            let mut enabled = Vec::new();
+            let mut map = BTreeMap::new();
+            let mut ordered: Vec<&Feature> = catalog.features.iter().collect();
+            ordered.sort_by_key(|f| (f.sort_order, f.id));
+            for feature in ordered {
+                let decision = self
+                    .decide(&connection, &catalog, &facts, &feature.key, 1, now)
+                    .await?;
+                if decision.source.is_some() {
+                    enabled.push(feature.key.clone());
+                    map.insert(feature.key.clone(), true);
+                }
+                if decision.source.is_some() || decision.visible {
+                    features.insert(feature.key.clone(), decision);
+                }
             }
-            if decision.source.is_some() || decision.visible {
-                features.insert(feature.key.clone(), decision);
-            }
-        }
-        let subscriptions: Vec<SnapshotSubscription> = rows
-            .subscriptions
-            .iter()
-            .filter_map(|s| {
-                let plan = catalog.plan_by_id(s.plan_id)?;
-                Some(SnapshotSubscription {
-                    id: s.id,
-                    slot: s.slot.clone(),
-                    plan: plan.key.clone(),
-                    family: plan.family.clone(),
-                    plan_name: plan.display_name(&self.config().locale),
-                    quantity: s.quantity,
-                    comped: s.comped,
-                    lifecycle: Self::state(s),
+            let subscriptions: Vec<SnapshotSubscription> = rows
+                .subscriptions
+                .iter()
+                .filter_map(|s| {
+                    let plan = catalog.plan_by_id(s.plan_id)?;
+                    Some(SnapshotSubscription {
+                        id: s.id,
+                        slot: s.slot.clone(),
+                        plan: plan.key.clone(),
+                        family: plan.family.clone(),
+                        plan_name: plan.display_name(&self.effective_config().locale),
+                        quantity: s.quantity,
+                        comped: s.comped,
+                        lifecycle: Self::state(s),
+                    })
                 })
+                .collect();
+            let lifecycle = subscriptions
+                .iter()
+                .find(|s| s.slot == crate::subscribing::DEFAULT_SLOT)
+                .map(|s| s.lifecycle.clone());
+            Ok(Snapshot {
+                subscriber: subscriber.clone(),
+                subscriptions,
+                lifecycle,
+                features,
+                enabled_features: enabled,
+                feature_map: map,
             })
-            .collect();
-        let lifecycle = subscriptions
-            .iter()
-            .find(|s| s.slot == crate::subscribing::DEFAULT_SLOT)
-            .map(|s| s.lifecycle.clone());
-        Ok(Snapshot {
-            subscriber: subscriber.clone(),
-            subscriptions,
-            lifecycle,
-            features,
-            enabled_features: enabled,
-            feature_map: map,
         })
+        .await
     }
 
     /// Every usage counter of the subscriber: `(feature key, period key, used)`, oldest first.
@@ -941,18 +978,21 @@ impl Subscriptions {
         &self,
         subscriber: &Subscriber,
     ) -> Result<Vec<(String, String, i64)>> {
-        let catalog = self.catalog().await?;
-        let connection = self.connection().await?;
-        Ok(self
-            .store()
-            .usage_rows(&connection, subscriber)
-            .await?
-            .into_iter()
-            .filter_map(|(feature_id, period, used)| {
-                let feature = catalog.features.iter().find(|f| f.id == feature_id)?;
-                Some((feature.key.clone(), period, used))
-            })
-            .collect())
+        self.enter(async move {
+            let catalog = self.catalog().await?;
+            let connection = self.connection().await?;
+            Ok(self
+                .store()
+                .usage_rows(&connection, subscriber)
+                .await?
+                .into_iter()
+                .filter_map(|(feature_id, period, used)| {
+                    let feature = catalog.features.iter().find(|f| f.id == feature_id)?;
+                    Some((feature.key.clone(), period, used))
+                })
+                .collect())
+        })
+        .await
     }
 
     /// Whether the subscriber has an entitled subscription (in `slot`, or any slot).
@@ -965,20 +1005,23 @@ impl Subscriptions {
         subscriber: &Subscriber,
         slot: Option<&str>,
     ) -> Result<Option<Status>> {
-        let rows = self.rows(subscriber).await?;
-        let mut best: Option<Status> = None;
-        for subscription in rows
-            .subscriptions
-            .iter()
-            .filter(|s| slot.is_none_or(|slot| s.slot == slot))
-        {
-            let state = Self::state(subscription);
-            if state.entitled {
-                return Ok(Some(state.status));
+        self.enter(async move {
+            let rows = self.rows(subscriber).await?;
+            let mut best: Option<Status> = None;
+            for subscription in rows
+                .subscriptions
+                .iter()
+                .filter(|s| slot.is_none_or(|slot| s.slot == slot))
+            {
+                let state = Self::state(subscription);
+                if state.entitled {
+                    return Ok(Some(state.status));
+                }
+                best.get_or_insert(state.status);
             }
-            best.get_or_insert(state.status);
-        }
-        Ok(best)
+            Ok(best)
+        })
+        .await
     }
 }
 

@@ -399,10 +399,13 @@ impl Subscriptions {
     ///
     /// Fails when it doesn't exist.
     pub async fn subscription(&self, id: i64) -> Result<SubscriptionView> {
-        let connection = self.connection().await?;
-        let catalog = self.catalog().await?;
-        let subscription = self.load_subscription(&connection, id).await?;
-        self.view_of(&connection, &catalog, subscription).await
+        self.enter(async move {
+            let connection = self.connection().await?;
+            let catalog = self.catalog().await?;
+            let subscription = self.load_subscription(&connection, id).await?;
+            self.view_of(&connection, &catalog, subscription).await
+        })
+        .await
     }
 
     /// The subscriber's current subscriptions (one per slot), with derived state.
@@ -411,17 +414,20 @@ impl Subscriptions {
     ///
     /// Fails on a database error.
     pub async fn subscriptions_of(&self, subscriber: &Subscriber) -> Result<Vec<SubscriptionView>> {
-        let connection = self.connection().await?;
-        let catalog = self.catalog().await?;
-        let mut views = Vec::new();
-        for subscription in self
-            .store()
-            .current_subscriptions(&connection, subscriber)
-            .await?
-        {
-            views.push(self.view_of(&connection, &catalog, subscription).await?);
-        }
-        Ok(views)
+        self.enter(async move {
+            let connection = self.connection().await?;
+            let catalog = self.catalog().await?;
+            let mut views = Vec::new();
+            for subscription in self
+                .store()
+                .current_subscriptions(&connection, subscriber)
+                .await?
+            {
+                views.push(self.view_of(&connection, &catalog, subscription).await?);
+            }
+            Ok(views)
+        })
+        .await
     }
 
     /// The subscriber's current subscription in a slot.
@@ -434,18 +440,21 @@ impl Subscriptions {
         subscriber: &Subscriber,
         slot: &str,
     ) -> Result<Option<SubscriptionView>> {
-        let connection = self.connection().await?;
-        let catalog = self.catalog().await?;
-        match self
-            .store()
-            .subscription_in_slot(&connection, subscriber, slot)
-            .await?
-        {
-            Some(subscription) => Ok(Some(
-                self.view_of(&connection, &catalog, subscription).await?,
-            )),
-            None => Ok(None),
-        }
+        self.enter(async move {
+            let connection = self.connection().await?;
+            let catalog = self.catalog().await?;
+            match self
+                .store()
+                .subscription_in_slot(&connection, subscriber, slot)
+                .await?
+            {
+                Some(subscription) => Ok(Some(
+                    self.view_of(&connection, &catalog, subscription).await?,
+                )),
+                None => Ok(None),
+            }
+        })
+        .await
     }
 
     /// Every subscription the subscriber ever had, newest first.
@@ -454,17 +463,20 @@ impl Subscriptions {
     ///
     /// Fails on a database error.
     pub async fn history(&self, subscriber: &Subscriber) -> Result<Vec<SubscriptionView>> {
-        let connection = self.connection().await?;
-        let catalog = self.catalog().await?;
-        let mut views = Vec::new();
-        for subscription in self
-            .store()
-            .subscriptions_of(&connection, subscriber)
-            .await?
-        {
-            views.push(self.view_of(&connection, &catalog, subscription).await?);
-        }
-        Ok(views)
+        self.enter(async move {
+            let connection = self.connection().await?;
+            let catalog = self.catalog().await?;
+            let mut views = Vec::new();
+            for subscription in self
+                .store()
+                .subscriptions_of(&connection, subscriber)
+                .await?
+            {
+                views.push(self.view_of(&connection, &catalog, subscription).await?);
+            }
+            Ok(views)
+        })
+        .await
     }
 
     /// The audit trail of a subscriber, oldest first.
@@ -473,8 +485,11 @@ impl Subscriptions {
     ///
     /// Fails on a database error.
     pub async fn audit(&self, subscriber: &Subscriber) -> Result<Vec<crate::model::AuditEntry>> {
-        let connection = self.connection().await?;
-        self.store().audit(&connection, subscriber).await
+        self.enter(async move {
+            let connection = self.connection().await?;
+            self.store().audit(&connection, subscriber).await
+        })
+        .await
     }
 
     fn resolve_price<'a>(
@@ -540,6 +555,7 @@ impl Subscriptions {
         plan: &str,
         options: SubscribeOptions,
     ) -> Result<Subscribed> {
+        self.enter(async move {
         let catalog = self.load_catalog().await?;
         // A family name (or the key of its first version) means its newest version; an
         // operator assigning a plan may name an exact older version.
@@ -648,8 +664,8 @@ impl Subscriptions {
                     started_at: now,
                     period_start: now,
                     period_end: None,
-                    grace_days: plan.grace_days.unwrap_or(self.config().grace_days),
-                    suspend_days: self.config().suspend_days,
+                    grace_days: plan.grace_days.unwrap_or(self.effective_config().grace_days),
+                    suspend_days: self.effective_config().suspend_days,
                     recurring: price.as_ref().is_some_and(|p| p.recurring),
                     cancel_at_period_end: false,
                     canceled_at: None,
@@ -663,7 +679,7 @@ impl Subscriptions {
                     reminder_stage: 0,
                     ever_paid: false,
                     comped: options.comped,
-                    auto_renew: self.config().auto_renew,
+                    auto_renew: self.effective_config().auto_renew,
                     lock_version: 0,
                     metadata: if options.metadata.is_null() { json!({}) } else { options.metadata.clone() },
                 };
@@ -765,6 +781,8 @@ impl Subscriptions {
             subscribed.charge = outcome;
         }
         Ok(subscribed)
+    })
+        .await
     }
 
     /// The end of `periods` periods of `price` from `start`; `None` for lifetime or no price.
@@ -775,9 +793,11 @@ impl Subscriptions {
         periods: u32,
     ) -> Result<Option<Timestamp>> {
         match price {
-            Some(price) => Ok(price
-                .interval()
-                .add_to(start, periods, &self.config().timezone)?),
+            Some(price) => {
+                Ok(price
+                    .interval()
+                    .add_to(start, periods, &self.effective_config().timezone)?)
+            }
             None => Ok(None),
         }
     }
@@ -796,7 +816,7 @@ impl Subscriptions {
         let currency = price.map_or_else(|| "USD".to_owned(), |p| p.currency.clone());
         let lines = vec![InvoiceLine::new(
             LineKind::Plan,
-            plan.display_name(&self.config().locale),
+            plan.display_name(&self.effective_config().locale),
             Some(plan.key.clone()),
             subscription.quantity,
             amount,
@@ -972,213 +992,219 @@ impl Subscriptions {
         plan: &str,
         options: ChangeOptions,
     ) -> Result<PlanChange> {
-        let catalog = self.load_catalog().await?;
-        let new_plan = if options.assign {
-            catalog.plan(plan).or_else(|| catalog.latest(plan))
-        } else {
-            catalog.latest(plan)
-        }
-        .cloned()
-        .ok_or_else(|| SubscriptionError::PlanNotFound(plan.to_owned()))?;
-        let (change, to_charge) = self
-            .write(async |connection, outbox| {
-                let store = self.store();
-                let now = Self::now();
-                let mut subscription = self.load_subscription(connection, subscription_id).await?;
-                let state = Self::state(&subscription);
-                if state.status == Status::Expired {
-                    return Err(SubscriptionError::InvalidState {
-                        action: "change",
-                        status: state.status.to_string(),
+        self.enter(async move {
+            let catalog = self.load_catalog().await?;
+            let new_plan = if options.assign {
+                catalog.plan(plan).or_else(|| catalog.latest(plan))
+            } else {
+                catalog.latest(plan)
+            }
+            .cloned()
+            .ok_or_else(|| SubscriptionError::PlanNotFound(plan.to_owned()))?;
+            let (change, to_charge) = self
+                .write(async |connection, outbox| {
+                    let store = self.store();
+                    let now = Self::now();
+                    let mut subscription =
+                        self.load_subscription(connection, subscription_id).await?;
+                    let state = Self::state(&subscription);
+                    if state.status == Status::Expired {
+                        return Err(SubscriptionError::InvalidState {
+                            action: "change",
+                            status: state.status.to_string(),
+                        }
+                        .into());
                     }
-                    .into());
-                }
-                self.ensure_offered(
-                    &catalog,
-                    &new_plan,
-                    &subscription.subscriber,
-                    &[subscription.plan_id],
-                    PlanKind::Plan,
-                    options.assign,
-                )
-                .await?;
-                let old_plan = catalog
-                    .plan_by_id(subscription.plan_id)
-                    .cloned()
-                    .ok_or_else(|| {
-                        SubscriptionError::PlanNotFound(subscription.plan_id.to_string())
-                    })?;
-                let old_price = subscription
-                    .price_id
-                    .and_then(|id| catalog.price(id))
-                    .cloned();
-                let currency = old_price.as_ref().map(|p| p.currency.clone());
-                let new_price = Self::resolve_price(
-                    &catalog,
-                    &new_plan,
-                    options.price_id,
-                    currency.as_deref(),
-                    options.assign,
-                )?
-                .cloned();
-                let quantity = options.quantity.unwrap_or(subscription.quantity).max(1);
-                if new_plan.id == subscription.plan_id
-                    && new_price.as_ref().map(|p| p.id) == subscription.price_id
-                    && quantity == subscription.quantity
-                {
-                    return Err(SubscriptionError::Invalid(
-                        "the subscription is already on this plan and price".into(),
+                    self.ensure_offered(
+                        &catalog,
+                        &new_plan,
+                        &subscription.subscriber,
+                        &[subscription.plan_id],
+                        PlanKind::Plan,
+                        options.assign,
                     )
-                    .into());
-                }
-                let actor = options.actor.as_deref();
-
-                if options.timing == ChangeTiming::PeriodEnd {
-                    let at = state.period_end.ok_or_else(|| {
-                        SubscriptionError::Invalid(
-                            "a lifetime subscription has no period end; change it now".into(),
+                    .await?;
+                    let old_plan = catalog
+                        .plan_by_id(subscription.plan_id)
+                        .cloned()
+                        .ok_or_else(|| {
+                            SubscriptionError::PlanNotFound(subscription.plan_id.to_string())
+                        })?;
+                    let old_price = subscription
+                        .price_id
+                        .and_then(|id| catalog.price(id))
+                        .cloned();
+                    let currency = old_price.as_ref().map(|p| p.currency.clone());
+                    let new_price = Self::resolve_price(
+                        &catalog,
+                        &new_plan,
+                        options.price_id,
+                        currency.as_deref(),
+                        options.assign,
+                    )?
+                    .cloned();
+                    let quantity = options.quantity.unwrap_or(subscription.quantity).max(1);
+                    if new_plan.id == subscription.plan_id
+                        && new_price.as_ref().map(|p| p.id) == subscription.price_id
+                        && quantity == subscription.quantity
+                    {
+                        return Err(SubscriptionError::Invalid(
+                            "the subscription is already on this plan and price".into(),
                         )
-                    })?;
-                    subscription.scheduled_plan_id = Some(new_plan.id);
-                    subscription.scheduled_price_id = new_price.as_ref().map(|p| p.id);
+                        .into());
+                    }
+                    let actor = options.actor.as_deref();
+
+                    if options.timing == ChangeTiming::PeriodEnd {
+                        let at = state.period_end.ok_or_else(|| {
+                            SubscriptionError::Invalid(
+                                "a lifetime subscription has no period end; change it now".into(),
+                            )
+                        })?;
+                        subscription.scheduled_plan_id = Some(new_plan.id);
+                        subscription.scheduled_price_id = new_price.as_ref().map(|p| p.id);
+                        store
+                            .save_subscription(connection, &mut subscription, now)
+                            .await?;
+                        self.emit(
+                            connection,
+                            outbox,
+                            EventKind::PlanChangeScheduled,
+                            &subscription.subscriber.clone(),
+                            Some(subscription.id),
+                            Some(state.status),
+                            Some(state.status),
+                            json!({"from_plan": old_plan.key, "to_plan": new_plan.key, "at": at}),
+                            actor,
+                        )
+                        .await?;
+                        let view = self.view_of(connection, &catalog, subscription).await?;
+                        return Ok((
+                            PlanChange {
+                                subscription: view,
+                                credit: 0,
+                                charge: 0,
+                                invoice: None,
+                                charge_outcome: None,
+                            },
+                            None,
+                        ));
+                    }
+
+                    let mut credit = 0;
+                    let mut charge = 0;
+                    let mut invoice = None;
+                    let prorates = !options.no_proration
+                        && subscription.ever_paid
+                        && !state.on_trial
+                        && state.entitled;
+                    if prorates
+                        && let (Some(old), Some(new), Some(end)) =
+                            (&old_price, &new_price, state.period_end)
+                        && old.currency == new.currency
+                        && now < end
+                    {
+                        let proration = prorate(
+                            old.amount.saturating_mul(subscription.quantity),
+                            new.amount.saturating_mul(quantity),
+                            subscription.period_start,
+                            end,
+                            now,
+                        );
+                        credit = proration.credit;
+                        charge = proration.charge;
+                        if proration.net() > 0 {
+                            let lines = proration.lines(
+                                &old_plan.display_name(&self.effective_config().locale),
+                                &new_plan.display_name(&self.effective_config().locale),
+                            );
+                            let key = format!(
+                                "proration:{}:{}:{}",
+                                subscription.id,
+                                new_plan.id,
+                                now.as_second()
+                            );
+                            invoice = Some(
+                                self.create_invoice(
+                                    connection,
+                                    outbox,
+                                    &subscription,
+                                    lines,
+                                    &new.currency,
+                                    "proration",
+                                    1,
+                                    Some(key),
+                                    json!({"plan_id": new_plan.id, "price_id": new.id}),
+                                )
+                                .await?,
+                            );
+                        }
+                    }
+
+                    subscription.plan_id = new_plan.id;
+                    subscription.price_id = new_price.as_ref().map(|p| p.id);
+                    subscription.quantity = quantity;
+                    subscription.scheduled_plan_id = None;
+                    subscription.scheduled_price_id = None;
+                    if subscription.ever_paid
+                        && let Some(price) = &new_price
+                    {
+                        subscription.recurring = price.recurring;
+                        if price.interval().is_lifetime() {
+                            subscription.period_end = None;
+                        }
+                    }
+                    subscription.grace_days = new_plan
+                        .grace_days
+                        .unwrap_or(self.effective_config().grace_days);
                     store
                         .save_subscription(connection, &mut subscription, now)
                         .await?;
                     self.emit(
                         connection,
                         outbox,
-                        EventKind::PlanChangeScheduled,
+                        EventKind::PlanChanged,
                         &subscription.subscriber.clone(),
                         Some(subscription.id),
                         Some(state.status),
-                        Some(state.status),
-                        json!({"from_plan": old_plan.key, "to_plan": new_plan.key, "at": at}),
+                        Some(Self::state(&subscription).status),
+                        json!({
+                            "from_plan": old_plan.key,
+                            "to_plan": new_plan.key,
+                            "credit": credit,
+                            "charge": charge,
+                            "invoice_id": invoice.as_ref().map(|i: &crate::model::Invoice| i.id),
+                        }),
                         actor,
                     )
                     .await?;
+                    if Self::state(&subscription).entitled {
+                        self.run_actions(connection, outbox, &catalog, &mut subscription)
+                            .await?;
+                    }
+                    let to_charge = invoice.as_ref().filter(|_| options.charge).map(|i| i.id);
                     let view = self.view_of(connection, &catalog, subscription).await?;
-                    return Ok((
+                    Ok((
                         PlanChange {
                             subscription: view,
-                            credit: 0,
-                            charge: 0,
-                            invoice: None,
+                            credit,
+                            charge,
+                            invoice,
                             charge_outcome: None,
                         },
-                        None,
-                    ));
-                }
-
-                let mut credit = 0;
-                let mut charge = 0;
-                let mut invoice = None;
-                let prorates = !options.no_proration
-                    && subscription.ever_paid
-                    && !state.on_trial
-                    && state.entitled;
-                if prorates
-                    && let (Some(old), Some(new), Some(end)) =
-                        (&old_price, &new_price, state.period_end)
-                    && old.currency == new.currency
-                    && now < end
-                {
-                    let proration = prorate(
-                        old.amount.saturating_mul(subscription.quantity),
-                        new.amount.saturating_mul(quantity),
-                        subscription.period_start,
-                        end,
-                        now,
-                    );
-                    credit = proration.credit;
-                    charge = proration.charge;
-                    if proration.net() > 0 {
-                        let lines = proration.lines(
-                            &old_plan.display_name(&self.config().locale),
-                            &new_plan.display_name(&self.config().locale),
-                        );
-                        let key = format!(
-                            "proration:{}:{}:{}",
-                            subscription.id,
-                            new_plan.id,
-                            now.as_second()
-                        );
-                        invoice = Some(
-                            self.create_invoice(
-                                connection,
-                                outbox,
-                                &subscription,
-                                lines,
-                                &new.currency,
-                                "proration",
-                                1,
-                                Some(key),
-                                json!({"plan_id": new_plan.id, "price_id": new.id}),
-                            )
-                            .await?,
-                        );
-                    }
-                }
-
-                subscription.plan_id = new_plan.id;
-                subscription.price_id = new_price.as_ref().map(|p| p.id);
-                subscription.quantity = quantity;
-                subscription.scheduled_plan_id = None;
-                subscription.scheduled_price_id = None;
-                if subscription.ever_paid
-                    && let Some(price) = &new_price
-                {
-                    subscription.recurring = price.recurring;
-                    if price.interval().is_lifetime() {
-                        subscription.period_end = None;
-                    }
-                }
-                subscription.grace_days = new_plan.grace_days.unwrap_or(self.config().grace_days);
-                store
-                    .save_subscription(connection, &mut subscription, now)
-                    .await?;
-                self.emit(
-                    connection,
-                    outbox,
-                    EventKind::PlanChanged,
-                    &subscription.subscriber.clone(),
-                    Some(subscription.id),
-                    Some(state.status),
-                    Some(Self::state(&subscription).status),
-                    json!({
-                        "from_plan": old_plan.key,
-                        "to_plan": new_plan.key,
-                        "credit": credit,
-                        "charge": charge,
-                        "invoice_id": invoice.as_ref().map(|i: &crate::model::Invoice| i.id),
-                    }),
-                    actor,
-                )
+                        to_charge,
+                    ))
+                })
                 .await?;
-                if Self::state(&subscription).entitled {
-                    self.run_actions(connection, outbox, &catalog, &mut subscription)
-                        .await?;
-                }
-                let to_charge = invoice.as_ref().filter(|_| options.charge).map(|i| i.id);
-                let view = self.view_of(connection, &catalog, subscription).await?;
-                Ok((
-                    PlanChange {
-                        subscription: view,
-                        credit,
-                        charge,
-                        invoice,
-                        charge_outcome: None,
-                    },
-                    to_charge,
-                ))
-            })
-            .await?;
-        let mut change = change;
-        if let Some(invoice_id) = to_charge {
-            change.charge_outcome = self.charge_invoice(invoice_id).await?;
-            change.invoice = Some(self.invoice(invoice_id).await?);
-            change.subscription = self.subscription(subscription_id).await?;
-        }
-        Ok(change)
+            let mut change = change;
+            if let Some(invoice_id) = to_charge {
+                change.charge_outcome = self.charge_invoice(invoice_id).await?;
+                change.invoice = Some(self.invoice(invoice_id).await?);
+                change.subscription = self.subscription(subscription_id).await?;
+            }
+            Ok(change)
+        })
+        .await
     }
 
     async fn mutate<F>(
@@ -1220,6 +1246,7 @@ impl Subscriptions {
         immediately: bool,
         reason: Option<&str>,
     ) -> Result<SubscriptionView> {
+        self.enter(async move {
         self.mutate(subscription_id, "cancel", async |connection, outbox, subscription, state| {
             let now = Self::now();
             subscription.canceled_at = Some(now);
@@ -1274,6 +1301,8 @@ impl Subscriptions {
             Ok(())
         })
         .await
+    })
+        .await
     }
 
     /// Undo a cancellation at the period end, before it ends.
@@ -1282,42 +1311,45 @@ impl Subscriptions {
     ///
     /// Fails when the subscription isn't canceled or already ended.
     pub async fn resume(&self, subscription_id: i64) -> Result<SubscriptionView> {
-        let catalog = self.load_catalog().await?;
-        self.mutate(
-            subscription_id,
-            "resume",
-            async |connection, outbox, subscription, state| {
-                if !subscription.cancel_at_period_end || !state.entitled {
-                    return Err(SubscriptionError::InvalidState {
-                        action: "resume",
-                        status: state.status.to_string(),
+        self.enter(async move {
+            let catalog = self.load_catalog().await?;
+            self.mutate(
+                subscription_id,
+                "resume",
+                async |connection, outbox, subscription, state| {
+                    if !subscription.cancel_at_period_end || !state.entitled {
+                        return Err(SubscriptionError::InvalidState {
+                            action: "resume",
+                            status: state.status.to_string(),
+                        }
+                        .into());
                     }
-                    .into());
-                }
-                let now = Self::now();
-                subscription.cancel_at_period_end = false;
-                subscription.canceled_at = None;
-                if let Some(plan) = catalog.plan_by_id(subscription.plan_id) {
-                    subscription.trial_end_behavior = plan.trial_end_behavior;
-                }
-                subscription.status = Self::state(subscription).status;
-                self.store()
-                    .save_subscription(connection, subscription, now)
-                    .await?;
-                self.emit(
-                    connection,
-                    outbox,
-                    EventKind::SubscriptionResumed,
-                    &subscription.subscriber.clone(),
-                    Some(subscription.id),
-                    Some(state.status),
-                    Some(subscription.status),
-                    json!({}),
-                    None,
-                )
-                .await
-            },
-        )
+                    let now = Self::now();
+                    subscription.cancel_at_period_end = false;
+                    subscription.canceled_at = None;
+                    if let Some(plan) = catalog.plan_by_id(subscription.plan_id) {
+                        subscription.trial_end_behavior = plan.trial_end_behavior;
+                    }
+                    subscription.status = Self::state(subscription).status;
+                    self.store()
+                        .save_subscription(connection, subscription, now)
+                        .await?;
+                    self.emit(
+                        connection,
+                        outbox,
+                        EventKind::SubscriptionResumed,
+                        &subscription.subscriber.clone(),
+                        Some(subscription.id),
+                        Some(state.status),
+                        Some(subscription.status),
+                        json!({}),
+                        None,
+                    )
+                    .await
+                },
+            )
+            .await
+        })
         .await
     }
 
@@ -1332,38 +1364,41 @@ impl Subscriptions {
         subscription_id: i64,
         resumes_at: Option<Timestamp>,
     ) -> Result<SubscriptionView> {
-        self.mutate(
-            subscription_id,
-            "pause",
-            async |connection, outbox, subscription, state| {
-                let now = Self::now();
-                if state.status != Status::Active || resumes_at.is_some_and(|at| at <= now) {
-                    return Err(SubscriptionError::InvalidState {
-                        action: "pause",
-                        status: state.status.to_string(),
+        self.enter(async move {
+            self.mutate(
+                subscription_id,
+                "pause",
+                async |connection, outbox, subscription, state| {
+                    let now = Self::now();
+                    if state.status != Status::Active || resumes_at.is_some_and(|at| at <= now) {
+                        return Err(SubscriptionError::InvalidState {
+                            action: "pause",
+                            status: state.status.to_string(),
+                        }
+                        .into());
                     }
-                    .into());
-                }
-                subscription.paused_at = Some(now);
-                subscription.resumes_at = resumes_at;
-                subscription.status = Status::Paused;
-                self.store()
-                    .save_subscription(connection, subscription, now)
-                    .await?;
-                self.emit(
-                    connection,
-                    outbox,
-                    EventKind::SubscriptionPaused,
-                    &subscription.subscriber.clone(),
-                    Some(subscription.id),
-                    Some(state.status),
-                    Some(Status::Paused),
-                    json!({"resumes_at": resumes_at}),
-                    None,
-                )
-                .await
-            },
-        )
+                    subscription.paused_at = Some(now);
+                    subscription.resumes_at = resumes_at;
+                    subscription.status = Status::Paused;
+                    self.store()
+                        .save_subscription(connection, subscription, now)
+                        .await?;
+                    self.emit(
+                        connection,
+                        outbox,
+                        EventKind::SubscriptionPaused,
+                        &subscription.subscriber.clone(),
+                        Some(subscription.id),
+                        Some(state.status),
+                        Some(Status::Paused),
+                        json!({"resumes_at": resumes_at}),
+                        None,
+                    )
+                    .await
+                },
+            )
+            .await
+        })
         .await
     }
 
@@ -1373,21 +1408,24 @@ impl Subscriptions {
     ///
     /// Fails unless the subscription is paused.
     pub async fn unpause(&self, subscription_id: i64) -> Result<SubscriptionView> {
-        self.mutate(
-            subscription_id,
-            "unpause",
-            async |connection, outbox, subscription, state| {
-                if subscription.paused_at.is_none() {
-                    return Err(SubscriptionError::InvalidState {
-                        action: "unpause",
-                        status: state.status.to_string(),
+        self.enter(async move {
+            self.mutate(
+                subscription_id,
+                "unpause",
+                async |connection, outbox, subscription, state| {
+                    if subscription.paused_at.is_none() {
+                        return Err(SubscriptionError::InvalidState {
+                            action: "unpause",
+                            status: state.status.to_string(),
+                        }
+                        .into());
                     }
-                    .into());
-                }
-                self.finish_pause(connection, outbox, subscription, state.status)
-                    .await
-            },
-        )
+                    self.finish_pause(connection, outbox, subscription, state.status)
+                        .await
+                },
+            )
+            .await
+        })
         .await
     }
 
@@ -1441,37 +1479,40 @@ impl Subscriptions {
         subscription_id: i64,
         reason: Option<&str>,
     ) -> Result<SubscriptionView> {
-        self.mutate(
-            subscription_id,
-            "suspend",
-            async |connection, outbox, subscription, state| {
-                if subscription.suspended_at.is_some() {
-                    return Err(SubscriptionError::InvalidState {
-                        action: "suspend",
-                        status: state.status.to_string(),
+        self.enter(async move {
+            self.mutate(
+                subscription_id,
+                "suspend",
+                async |connection, outbox, subscription, state| {
+                    if subscription.suspended_at.is_some() {
+                        return Err(SubscriptionError::InvalidState {
+                            action: "suspend",
+                            status: state.status.to_string(),
+                        }
+                        .into());
                     }
-                    .into());
-                }
-                let now = Self::now();
-                subscription.suspended_at = Some(now);
-                subscription.status = Status::Suspended;
-                self.store()
-                    .save_subscription(connection, subscription, now)
-                    .await?;
-                self.emit(
-                    connection,
-                    outbox,
-                    EventKind::SubscriptionSuspended,
-                    &subscription.subscriber.clone(),
-                    Some(subscription.id),
-                    Some(state.status),
-                    Some(Status::Suspended),
-                    json!({"manual": true, "reason": reason}),
-                    None,
-                )
-                .await
-            },
-        )
+                    let now = Self::now();
+                    subscription.suspended_at = Some(now);
+                    subscription.status = Status::Suspended;
+                    self.store()
+                        .save_subscription(connection, subscription, now)
+                        .await?;
+                    self.emit(
+                        connection,
+                        outbox,
+                        EventKind::SubscriptionSuspended,
+                        &subscription.subscriber.clone(),
+                        Some(subscription.id),
+                        Some(state.status),
+                        Some(Status::Suspended),
+                        json!({"manual": true, "reason": reason}),
+                        None,
+                    )
+                    .await
+                },
+            )
+            .await
+        })
         .await
     }
 
@@ -1481,37 +1522,40 @@ impl Subscriptions {
     ///
     /// Fails when the subscription isn't suspended by an operator.
     pub async fn unsuspend(&self, subscription_id: i64) -> Result<SubscriptionView> {
-        self.mutate(
-            subscription_id,
-            "unsuspend",
-            async |connection, outbox, subscription, state| {
-                if subscription.suspended_at.is_none() {
-                    return Err(SubscriptionError::InvalidState {
-                        action: "unsuspend",
-                        status: state.status.to_string(),
+        self.enter(async move {
+            self.mutate(
+                subscription_id,
+                "unsuspend",
+                async |connection, outbox, subscription, state| {
+                    if subscription.suspended_at.is_none() {
+                        return Err(SubscriptionError::InvalidState {
+                            action: "unsuspend",
+                            status: state.status.to_string(),
+                        }
+                        .into());
                     }
-                    .into());
-                }
-                let now = Self::now();
-                subscription.suspended_at = None;
-                subscription.status = Self::state(subscription).status;
-                self.store()
-                    .save_subscription(connection, subscription, now)
-                    .await?;
-                self.emit(
-                    connection,
-                    outbox,
-                    EventKind::SubscriptionReactivated,
-                    &subscription.subscriber.clone(),
-                    Some(subscription.id),
-                    Some(state.status),
-                    Some(subscription.status),
-                    json!({"reason": "unsuspended"}),
-                    None,
-                )
-                .await
-            },
-        )
+                    let now = Self::now();
+                    subscription.suspended_at = None;
+                    subscription.status = Self::state(subscription).status;
+                    self.store()
+                        .save_subscription(connection, subscription, now)
+                        .await?;
+                    self.emit(
+                        connection,
+                        outbox,
+                        EventKind::SubscriptionReactivated,
+                        &subscription.subscriber.clone(),
+                        Some(subscription.id),
+                        Some(state.status),
+                        Some(subscription.status),
+                        json!({"reason": "unsuspended"}),
+                        None,
+                    )
+                    .await
+                },
+            )
+            .await
+        })
         .await
     }
 
@@ -1528,44 +1572,45 @@ impl Subscriptions {
         days: u32,
         reason: Option<&str>,
     ) -> Result<SubscriptionView> {
-        self.mutate(
-            subscription_id,
-            "extend",
-            async |connection, outbox, subscription, state| {
-                let now = Self::now();
-                if state.on_trial {
-                    let ends = add_days(subscription.trial_ends_at.unwrap_or(now), days)?;
-                    subscription.trial_ends_at = Some(ends);
-                    subscription.period_end = Some(ends);
-                } else {
-                    let Some(end) = state.period_end else {
-                        return Err(SubscriptionError::Invalid(
-                            "a lifetime subscription can't be extended".into(),
-                        )
-                        .into());
-                    };
-                    let new_end = add_days(end, days)?;
-                    subscription.trial_ends_at = None;
-                    subscription.period_end = Some(new_end);
-                    if subscription.paused_at.is_some()
-                        && subscription.resumes_at.is_some_and(|at| at <= now)
-                    {
-                        subscription.paused_at = None;
-                        subscription.resumes_at = None;
+        self.enter(async move {
+            self.mutate(
+                subscription_id,
+                "extend",
+                async |connection, outbox, subscription, state| {
+                    let now = Self::now();
+                    if state.on_trial {
+                        let ends = add_days(subscription.trial_ends_at.unwrap_or(now), days)?;
+                        subscription.trial_ends_at = Some(ends);
+                        subscription.period_end = Some(ends);
+                    } else {
+                        let Some(end) = state.period_end else {
+                            return Err(SubscriptionError::Invalid(
+                                "a lifetime subscription can't be extended".into(),
+                            )
+                            .into());
+                        };
+                        let new_end = add_days(end, days)?;
+                        subscription.trial_ends_at = None;
+                        subscription.period_end = Some(new_end);
+                        if subscription.paused_at.is_some()
+                            && subscription.resumes_at.is_some_and(|at| at <= now)
+                        {
+                            subscription.paused_at = None;
+                            subscription.resumes_at = None;
+                        }
+                        if subscription.ended_at.is_some() && new_end > now {
+                            subscription.ended_at = None;
+                            subscription.canceled_at = None;
+                            subscription.cancel_at_period_end = false;
+                        }
+                        subscription.dunning_stage = 0;
+                        subscription.reminder_stage = 0;
                     }
-                    if subscription.ended_at.is_some() && new_end > now {
-                        subscription.ended_at = None;
-                        subscription.canceled_at = None;
-                        subscription.cancel_at_period_end = false;
-                    }
-                    subscription.dunning_stage = 0;
-                    subscription.reminder_stage = 0;
-                }
-                subscription.status = Self::state(subscription).status;
-                self.store()
-                    .save_subscription(connection, subscription, now)
-                    .await?;
-                self.emit(
+                    subscription.status = Self::state(subscription).status;
+                    self.store()
+                        .save_subscription(connection, subscription, now)
+                        .await?;
+                    self.emit(
                     connection,
                     outbox,
                     EventKind::SubscriptionExtended,
@@ -1577,23 +1622,25 @@ impl Subscriptions {
                     None,
                 )
                 .await?;
-                if !state.entitled && Self::state(subscription).entitled {
-                    self.emit(
-                        connection,
-                        outbox,
-                        EventKind::SubscriptionReactivated,
-                        &subscription.subscriber.clone(),
-                        Some(subscription.id),
-                        Some(state.status),
-                        Some(subscription.status),
-                        json!({"reason": "extended"}),
-                        None,
-                    )
-                    .await?;
-                }
-                Ok(())
-            },
-        )
+                    if !state.entitled && Self::state(subscription).entitled {
+                        self.emit(
+                            connection,
+                            outbox,
+                            EventKind::SubscriptionReactivated,
+                            &subscription.subscriber.clone(),
+                            Some(subscription.id),
+                            Some(state.status),
+                            Some(subscription.status),
+                            json!({"reason": "extended"}),
+                            None,
+                        )
+                        .await?;
+                    }
+                    Ok(())
+                },
+            )
+            .await
+        })
         .await
     }
 
@@ -1610,51 +1657,54 @@ impl Subscriptions {
         percent: Option<u32>,
         label: Option<&str>,
     ) -> Result<SubscriptionView> {
-        if percent.is_some_and(|percent| percent > 100) {
-            return Err(
-                SubscriptionError::Invalid("a discount is at most 100 percent".into()).into(),
-            );
-        }
-        let label = label.unwrap_or("Discount").to_owned();
-        self.mutate(
-            subscription_id,
-            "update",
-            async |connection, outbox, subscription, state| {
-                if !subscription.metadata.is_object() {
-                    subscription.metadata = json!({});
-                }
-                let map = subscription
-                    .metadata
-                    .as_object_mut()
-                    .expect("the metadata is an object");
-                match percent {
-                    Some(percent) if percent > 0 => {
-                        map.insert(
-                            DISCOUNT_KEY.into(),
-                            json!({"percent": percent, "label": label}),
-                        );
+        self.enter(async move {
+            if percent.is_some_and(|percent| percent > 100) {
+                return Err(
+                    SubscriptionError::Invalid("a discount is at most 100 percent".into()).into(),
+                );
+            }
+            let label = label.unwrap_or("Discount").to_owned();
+            self.mutate(
+                subscription_id,
+                "update",
+                async |connection, outbox, subscription, state| {
+                    if !subscription.metadata.is_object() {
+                        subscription.metadata = json!({});
                     }
-                    _ => {
-                        map.remove(DISCOUNT_KEY);
+                    let map = subscription
+                        .metadata
+                        .as_object_mut()
+                        .expect("the metadata is an object");
+                    match percent {
+                        Some(percent) if percent > 0 => {
+                            map.insert(
+                                DISCOUNT_KEY.into(),
+                                json!({"percent": percent, "label": label}),
+                            );
+                        }
+                        _ => {
+                            map.remove(DISCOUNT_KEY);
+                        }
                     }
-                }
-                self.store()
-                    .save_subscription(connection, subscription, Self::now())
-                    .await?;
-                self.emit(
-                    connection,
-                    outbox,
-                    EventKind::SubscriptionUpdated,
-                    &subscription.subscriber.clone(),
-                    Some(subscription.id),
-                    Some(state.status),
-                    Some(state.status),
-                    json!({"discount_percent": percent}),
-                    None,
-                )
-                .await
-            },
-        )
+                    self.store()
+                        .save_subscription(connection, subscription, Self::now())
+                        .await?;
+                    self.emit(
+                        connection,
+                        outbox,
+                        EventKind::SubscriptionUpdated,
+                        &subscription.subscriber.clone(),
+                        Some(subscription.id),
+                        Some(state.status),
+                        Some(state.status),
+                        json!({"discount_percent": percent}),
+                        None,
+                    )
+                    .await
+                },
+            )
+            .await
+        })
         .await
     }
 
@@ -1669,33 +1719,36 @@ impl Subscriptions {
         subscription_id: i64,
         quantity: i64,
     ) -> Result<SubscriptionView> {
-        if quantity < 1 {
-            return Err(
-                SubscriptionError::Invalid("the quantity must be at least 1".into()).into(),
-            );
-        }
-        self.mutate(
-            subscription_id,
-            "update",
-            async |connection, outbox, subscription, state| {
-                subscription.quantity = quantity;
-                self.store()
-                    .save_subscription(connection, subscription, Self::now())
-                    .await?;
-                self.emit(
-                    connection,
-                    outbox,
-                    EventKind::SubscriptionUpdated,
-                    &subscription.subscriber.clone(),
-                    Some(subscription.id),
-                    Some(state.status),
-                    Some(state.status),
-                    json!({"quantity": quantity}),
-                    None,
-                )
-                .await
-            },
-        )
+        self.enter(async move {
+            if quantity < 1 {
+                return Err(
+                    SubscriptionError::Invalid("the quantity must be at least 1".into()).into(),
+                );
+            }
+            self.mutate(
+                subscription_id,
+                "update",
+                async |connection, outbox, subscription, state| {
+                    subscription.quantity = quantity;
+                    self.store()
+                        .save_subscription(connection, subscription, Self::now())
+                        .await?;
+                    self.emit(
+                        connection,
+                        outbox,
+                        EventKind::SubscriptionUpdated,
+                        &subscription.subscriber.clone(),
+                        Some(subscription.id),
+                        Some(state.status),
+                        Some(state.status),
+                        json!({"quantity": quantity}),
+                        None,
+                    )
+                    .await
+                },
+            )
+            .await
+        })
         .await
     }
 
@@ -1710,70 +1763,73 @@ impl Subscriptions {
         addon: &str,
         quantity: i64,
     ) -> Result<SubscriptionView> {
-        let catalog = self.load_catalog().await?;
-        let plan = catalog
-            .latest(addon)
-            .cloned()
-            .ok_or_else(|| SubscriptionError::PlanNotFound(addon.to_owned()))?;
-        let quantity = quantity.max(1);
-        self.mutate(
-            subscription_id,
-            "update",
-            async |connection, outbox, subscription, state| {
-                self.ensure_offered(
-                    &catalog,
-                    &plan,
-                    &subscription.subscriber,
-                    &[],
-                    PlanKind::Addon,
-                    false,
-                )
-                .await
-                .or_else(|error| {
-                    // An add-on the subscription already has stays adjustable.
-                    if catalog
-                        .plan_by_id(plan.id)
-                        .is_some_and(|p| p.is_active && p.kind == PlanKind::Addon)
-                    {
-                        Ok(())
-                    } else {
-                        Err(error)
-                    }
-                })?;
-                let currency = subscription
-                    .price_id
-                    .and_then(|id| catalog.price(id))
-                    .map(|p| p.currency.clone());
-                let price = catalog
-                    .default_price(plan.id, currency.as_deref())
-                    .map(|p| p.id);
-                self.store()
-                    .upsert_addon(
-                        connection,
-                        &SubscriptionAddon {
-                            id: 0,
-                            subscription_id: subscription.id,
-                            plan_id: plan.id,
-                            price_id: price,
-                            quantity,
-                        },
-                        Self::now(),
+        self.enter(async move {
+            let catalog = self.load_catalog().await?;
+            let plan = catalog
+                .latest(addon)
+                .cloned()
+                .ok_or_else(|| SubscriptionError::PlanNotFound(addon.to_owned()))?;
+            let quantity = quantity.max(1);
+            self.mutate(
+                subscription_id,
+                "update",
+                async |connection, outbox, subscription, state| {
+                    self.ensure_offered(
+                        &catalog,
+                        &plan,
+                        &subscription.subscriber,
+                        &[],
+                        PlanKind::Addon,
+                        false,
                     )
-                    .await?;
-                self.emit(
-                    connection,
-                    outbox,
-                    EventKind::SubscriptionUpdated,
-                    &subscription.subscriber.clone(),
-                    Some(subscription.id),
-                    Some(state.status),
-                    Some(state.status),
-                    json!({"addon": plan.key, "addon_quantity": quantity}),
-                    None,
-                )
-                .await
-            },
-        )
+                    .await
+                    .or_else(|error| {
+                        // An add-on the subscription already has stays adjustable.
+                        if catalog
+                            .plan_by_id(plan.id)
+                            .is_some_and(|p| p.is_active && p.kind == PlanKind::Addon)
+                        {
+                            Ok(())
+                        } else {
+                            Err(error)
+                        }
+                    })?;
+                    let currency = subscription
+                        .price_id
+                        .and_then(|id| catalog.price(id))
+                        .map(|p| p.currency.clone());
+                    let price = catalog
+                        .default_price(plan.id, currency.as_deref())
+                        .map(|p| p.id);
+                    self.store()
+                        .upsert_addon(
+                            connection,
+                            &SubscriptionAddon {
+                                id: 0,
+                                subscription_id: subscription.id,
+                                plan_id: plan.id,
+                                price_id: price,
+                                quantity,
+                            },
+                            Self::now(),
+                        )
+                        .await?;
+                    self.emit(
+                        connection,
+                        outbox,
+                        EventKind::SubscriptionUpdated,
+                        &subscription.subscriber.clone(),
+                        Some(subscription.id),
+                        Some(state.status),
+                        Some(state.status),
+                        json!({"addon": plan.key, "addon_quantity": quantity}),
+                        None,
+                    )
+                    .await
+                },
+            )
+            .await
+        })
         .await
     }
 
@@ -1787,41 +1843,44 @@ impl Subscriptions {
         subscription_id: i64,
         addon: &str,
     ) -> Result<SubscriptionView> {
-        let catalog = self.load_catalog().await?;
-        let plans: Vec<i64> = catalog
-            .plans
-            .iter()
-            .filter(|plan| plan.key == addon || plan.family == addon)
-            .map(|plan| plan.id)
-            .collect();
-        self.mutate(
-            subscription_id,
-            "update",
-            async |connection, outbox, subscription, state| {
-                let mut removed = 0;
-                for plan in &plans {
-                    removed += self
-                        .store()
-                        .remove_addon(connection, subscription.id, *plan)
-                        .await?;
-                }
-                if removed == 0 {
-                    return Err(SubscriptionError::PlanNotFound(addon.to_owned()).into());
-                }
-                self.emit(
-                    connection,
-                    outbox,
-                    EventKind::SubscriptionUpdated,
-                    &subscription.subscriber.clone(),
-                    Some(subscription.id),
-                    Some(state.status),
-                    Some(state.status),
-                    json!({"addon": addon, "addon_quantity": 0}),
-                    None,
-                )
-                .await
-            },
-        )
+        self.enter(async move {
+            let catalog = self.load_catalog().await?;
+            let plans: Vec<i64> = catalog
+                .plans
+                .iter()
+                .filter(|plan| plan.key == addon || plan.family == addon)
+                .map(|plan| plan.id)
+                .collect();
+            self.mutate(
+                subscription_id,
+                "update",
+                async |connection, outbox, subscription, state| {
+                    let mut removed = 0;
+                    for plan in &plans {
+                        removed += self
+                            .store()
+                            .remove_addon(connection, subscription.id, *plan)
+                            .await?;
+                    }
+                    if removed == 0 {
+                        return Err(SubscriptionError::PlanNotFound(addon.to_owned()).into());
+                    }
+                    self.emit(
+                        connection,
+                        outbox,
+                        EventKind::SubscriptionUpdated,
+                        &subscription.subscriber.clone(),
+                        Some(subscription.id),
+                        Some(state.status),
+                        Some(state.status),
+                        json!({"addon": addon, "addon_quantity": 0}),
+                        None,
+                    )
+                    .await
+                },
+            )
+            .await
+        })
         .await
     }
 
@@ -1836,30 +1895,38 @@ impl Subscriptions {
         &self,
         subscriber: &Subscriber,
     ) -> Result<Option<SubscriptionView>> {
-        if let Some(current) = self.subscription_in(subscriber, DEFAULT_SLOT).await?
-            && current.status() != Status::Expired
-        {
-            return Ok(Some(current));
-        }
-        let Some(family) = self.config().fallback_plans.get(&subscriber.kind).cloned() else {
-            return Ok(None);
-        };
-        match self
-            .subscribe(
-                subscriber,
-                &family,
-                SubscribeOptions::new().assign().actor("fallback"),
-            )
-            .await
-        {
-            Ok(subscribed) => Ok(Some(subscribed.subscription)),
-            Err(error) => match crate::error::as_subscription_error(&error) {
-                // Two concurrent first requests: the other one created it.
-                Some(SubscriptionError::AlreadySubscribed { .. }) => {
-                    self.subscription_in(subscriber, DEFAULT_SLOT).await
-                }
-                _ => Err(error),
-            },
-        }
+        self.enter(async move {
+            if let Some(current) = self.subscription_in(subscriber, DEFAULT_SLOT).await?
+                && current.status() != Status::Expired
+            {
+                return Ok(Some(current));
+            }
+            let Some(family) = self
+                .effective_config()
+                .fallback_plans
+                .get(&subscriber.kind)
+                .cloned()
+            else {
+                return Ok(None);
+            };
+            match self
+                .subscribe(
+                    subscriber,
+                    &family,
+                    SubscribeOptions::new().assign().actor("fallback"),
+                )
+                .await
+            {
+                Ok(subscribed) => Ok(Some(subscribed.subscription)),
+                Err(error) => match crate::error::as_subscription_error(&error) {
+                    // Two concurrent first requests: the other one created it.
+                    Some(SubscriptionError::AlreadySubscribed { .. }) => {
+                        self.subscription_in(subscriber, DEFAULT_SLOT).await
+                    }
+                    _ => Err(error),
+                },
+            }
+        })
+        .await
     }
 }
