@@ -47,8 +47,13 @@ fn psql(database: &str, sql: &str) -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
-/// Whether PostgreSQL can be used (prints why not; panics in strict mode).
+/// Whether PostgreSQL can be used (prints why not; panics in strict mode when the driver is
+/// built in).
 pub fn postgres_available() -> bool {
+    if !cfg!(feature = "postgres") {
+        // Built without the PostgreSQL driver (`--no-default-features --features sqlite`).
+        return false;
+    }
     if env("SUBSCRIPTIONS_TEST_SKIP_POSTGRES").is_some() {
         assert!(
             !strict(),
