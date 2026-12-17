@@ -64,7 +64,7 @@ Main points:
 [dependencies]
 laravel-rust = "=0.3.0"
 # The library is named `subscriptions`; the rename keeps `use subscriptions::...` explicit.
-subscriptions = { package = "laravel-rust-subscriptions", version = "0.1", features = ["postgres"] }
+subscriptions = { package = "laravel-rust-subscriptions", version = "0.2", features = ["postgres"] }
 ```
 
 | Feature | What it adds |

@@ -4,7 +4,10 @@ All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/).
 
-## [0.1.3] - 2026-12-17
+## [0.2.0] - 2026-12-17
+
+Existing data behaves differently in two common setups (see "Upgrading from 0.1.2" below), so this
+is a minor-version release although no public signature changed.
 
 ### Added
 

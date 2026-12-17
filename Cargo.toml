@@ -1,6 +1,6 @@
 [package]
 name = "laravel-rust-subscriptions"
-version = "0.1.3"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Subscriptions, plans, features, quotas, trials, entitlements, content gating and renewal billing for Laravel Rust. Polymorphic subscribers: tenants, users, teams, anything."
