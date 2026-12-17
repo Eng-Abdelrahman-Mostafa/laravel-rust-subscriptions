@@ -395,7 +395,9 @@ route.middleware(ResolveSubscriber::new()).group(|route| {
 });
 ```
 
-By default the subscriber is the signed-in user as `("user", id)`. You can change it:
+By default the subscriber is the signed-in user as `("user", id)`. This needs the application's
+session guard (`with_auth`) and a route in the `web` group; without one the request fails with a
+500 configuration error rather than a denial. You can change the subscriber:
 
 - `.users("student")` keeps the signed-in user but changes the type.
 - `.resolver(FromRequest(|request| ..))` reads the subscriber from the request.

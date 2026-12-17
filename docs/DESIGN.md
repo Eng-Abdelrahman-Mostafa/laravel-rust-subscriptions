@@ -131,7 +131,8 @@ Consumption (R31, I15) in one transaction:
   renewal. A zero total is paid immediately. `preview_renewal()` runs the same code without
   writing and with the same eligibility check (I4).
 - Proration (R26): `credit = old_amount × remaining / period`, `charge = new_amount × remaining /
-  period`, half-up rounding in minor units; with `money` it delegates to the money crate.
+  period`, rounded half away from zero in minor units (the same rule as the money crate), so
+  the result is valid in any currency's minor units with or without the `money` feature.
 - A standing percentage discount (`set_discount`, stored in the subscription's metadata) adds a
   negative `discount` line to every renewal; invoices already written keep their totals.
 - A payment below the invoice total is refused (it never activates anything). Voiding an open

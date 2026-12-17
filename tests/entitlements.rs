@@ -448,7 +448,14 @@ async fn feature_trials_by_days_or_uses() {
             let decision = subs.check(&tenant, "ai_grading").await.unwrap();
             assert!(decision.on_trial);
             assert_eq!(decision.source, Some(Source::Trial));
-            subs.consume(&tenant, "ai_grading", 2, None).await.unwrap();
+            // The request that uses the trial up, retried with its key: still allowed, counted once.
+            for _ in 0..2 {
+                let last = subs
+                    .try_consume(&tenant, "ai_grading", 2, Some("k2"))
+                    .await
+                    .unwrap();
+                assert!(last.allowed, "{last:?}");
+            }
             assert!(subs.consume(&tenant, "ai_grading", 1, None).await.is_err());
             let decision = subs.check(&tenant, "ai_grading").await.unwrap();
             assert!(!decision.allowed);
@@ -596,6 +603,40 @@ async fn the_snapshot_lists_what_to_show() {
             assert!(json["features"]["students"]["limit"].is_number());
             let back: subscriptions::entitlements::Snapshot = serde_json::from_value(json).unwrap();
             assert_eq!(back, snapshot);
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_cache_the_database_decides_the_same() {
+    // I3: no cache (disabled here; an unreachable store behaves the same) never means "allow".
+    let mut config = common::config();
+    config.cache.enabled = false;
+    common::run(
+        "ent_no_cache",
+        config,
+        |b| b,
+        async |_app, subs| {
+            common::seed(&subs).await;
+            let tenant = common::tenant(1);
+            assert!(!subs.can(&tenant, "students").await);
+            assert_eq!(
+                subs.check(&tenant, "nope").await.unwrap().reason,
+                Some(Reason::UnknownFeature)
+            );
+            subs.subscribe(&tenant, "basic", SubscribeOptions::new().comped())
+                .await
+                .unwrap();
+            assert!(!subs.can(&tenant, "reports").await);
+            subs.consume(&tenant, "ai_credits", 5, None).await.unwrap();
+            assert!(subs.consume(&tenant, "ai_credits", 1, None).await.is_err());
+            subs.grant(&tenant, "reports", OverrideGrant::enable())
+                .await
+                .unwrap();
+            assert!(subs.can(&tenant, "reports").await);
+            let snapshot = subs.snapshot(&tenant).await.unwrap();
+            assert_eq!(snapshot.feature_map.get("reports"), Some(&true));
         },
     )
     .await;

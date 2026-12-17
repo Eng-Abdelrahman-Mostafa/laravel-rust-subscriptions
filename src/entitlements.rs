@@ -440,9 +440,22 @@ impl Subscriptions {
         let resolution = resolve(&registry, &facts, feature_key, now);
         let Resolution::Granted(grant) = resolution else {
             let connection = self.connection().await?;
-            return self
+            let mut decision = self
                 .decide(&connection, &catalog, &facts, feature_key, amount, now)
-                .await;
+                .await?;
+            // A retry of the request that used the source up (a feature trial's last uses) was
+            // already counted: it stays allowed.
+            if let (Some(key), Some(feature)) = (idempotency_key, catalog.feature(feature_key))
+                && self
+                    .store()
+                    .usage_record_exists(&connection, subscriber, feature.id, key)
+                    .await?
+            {
+                decision.allowed = true;
+                decision.reason = None;
+                decision.upsell = None;
+            }
+            return Ok(decision);
         };
         let feature = catalog
             .feature(feature_key)

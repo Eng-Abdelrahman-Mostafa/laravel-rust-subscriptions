@@ -1539,6 +1539,23 @@ impl Store {
         .await
     }
 
+    /// Whether a usage record with this idempotency key exists (a retried request).
+    pub(crate) async fn usage_record_exists(
+        &self,
+        connection: &Connection,
+        subscriber: &Subscriber,
+        feature_id: i64,
+        idempotency_key: &str,
+    ) -> Result<bool> {
+        let mut conditions = Self::subscriber_conds(subscriber);
+        conditions.push(Cond::Eq("feature_id", int(Some(feature_id))));
+        conditions.push(Cond::Eq("idempotency_key", text(Some(idempotency_key))));
+        Ok(self
+            .select_one(connection, "usage_records", conditions)
+            .await?
+            .is_some())
+    }
+
     pub(crate) async fn delete_usage_record(
         &self,
         connection: &Connection,

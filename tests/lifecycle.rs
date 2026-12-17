@@ -637,3 +637,61 @@ async fn a_fallback_plan_keeps_every_subscriber_on_a_plan() {
     )
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unpaid_trial_can_expire_without_grace() {
+    use subscriptions::model::{IntervalUnit, Price, TrialEndBehavior};
+
+    common::run(
+        "life_trial_expire",
+        common::config(),
+        |b| b,
+        async |app, subs| {
+            common::seed(&subs).await;
+            subs.create_plan(
+                Plan::new("strict")
+                    .for_types(["tenant"])
+                    .all_audiences()
+                    .trial_days(3)
+                    .trial_end(TrialEndBehavior::Expire),
+            )
+            .await
+            .unwrap();
+            subs.add_price(
+                "strict",
+                Price::recurring(100, "EGP", IntervalUnit::Month, 1),
+            )
+            .await
+            .unwrap();
+            subs.set_plan_feature("strict", "students", PlanFeature::limit(4))
+                .await
+                .unwrap();
+            let tenant = common::tenant(1);
+            let id = subs
+                .subscribe(&tenant, "strict", SubscribeOptions::new())
+                .await
+                .unwrap()
+                .subscription
+                .id();
+            assert_eq!(subs.remaining(&tenant, "students").await.unwrap(), Some(4));
+
+            // R21: the trial ends unpaid and the subscription ends with it, no grace.
+            app.travel(4.days());
+            let view = subs.subscription(id).await.unwrap();
+            assert_eq!(view.status(), Status::Expired);
+            assert!(!view.state.in_grace);
+            assert_eq!(subs.remaining(&tenant, "students").await.unwrap(), Some(0));
+            let report = subs.process(false).await.unwrap();
+            assert_eq!(report.count("renew"), 0, "an expired trial isn't invoiced");
+            let trail = common::trail(&subs, &tenant).await;
+            assert!(trail.iter().any(|e| e == "trial.expired"), "{trail:?}");
+            // The slot is free again; the trial is used.
+            let again = subs
+                .subscribe(&tenant, "strict", SubscribeOptions::new())
+                .await
+                .unwrap();
+            assert_eq!(again.subscription.status(), Status::PastDue);
+        },
+    )
+    .await;
+}
