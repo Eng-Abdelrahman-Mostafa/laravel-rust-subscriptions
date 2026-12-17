@@ -543,6 +543,20 @@ impl Subscriptions {
             if decision.upsell.is_none() {
                 decision.upsell = self.upsell(&catalog, &feature, &facts).await;
             }
+        } else if !decision.allowed {
+            // The units were taken, and that used up the source (a feature trial's last uses):
+            // this request is allowed, the next one won't be.
+            let used = grant.trial_uses.saturating_add(amount);
+            decision.allowed = true;
+            decision.reason = None;
+            decision.source = Some(grant.source);
+            decision.on_trial = grant.trial_id.is_some();
+            decision.trial_ends_at = grant.trial_ends_at;
+            decision.limit = grant.limit;
+            decision.unlimited = grant.limit.is_none();
+            decision.used = Some(used);
+            decision.remaining = grant.limit.map(|limit| (limit - used).max(0));
+            decision.upsell = None;
         }
         Ok(decision)
     }
@@ -787,6 +801,9 @@ impl Subscriptions {
             .ok_or_else(|| SubscriptionError::FeatureNotFound(feature_key.to_owned()))?;
         if !feature.has_trial() || !self.config().trials_enabled {
             return Err(SubscriptionError::NoTrial(feature.key.clone()).into());
+        }
+        if facts.feature_trials.iter().any(|t| t.feature_id == feature.id) {
+            return Err(SubscriptionError::TrialUsed(feature.key.clone()).into());
         }
         if let Resolution::Granted(_) =
             resolve(&catalog.registry(), &facts, feature_key, Self::now())
