@@ -1,0 +1,6 @@
+/target
+._*
+.DS_Store
+Cargo.lock.bak
+*.sqlite
+.env

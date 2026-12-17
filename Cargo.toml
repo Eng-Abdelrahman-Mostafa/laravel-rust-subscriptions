@@ -1,0 +1,38 @@
+[package]
+name = "laravel-rust-subscriptions"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Subscriptions, plans, features, quotas, trials, entitlements, content gating and renewal billing for Laravel Rust. Polymorphic subscribers: tenants, users, teams, anything."
+license = "MIT"
+authors = ["Eng-Abdelrahman-Mostafa"]
+readme = "README.md"
+repository = "https://github.com/Eng-Abdelrahman-Mostafa/laravel-rust-subscriptions"
+keywords = ["laravel", "subscriptions", "saas", "billing", "entitlements"]
+categories = ["web-programming", "database"]
+include = ["src/**", "database/**", "build.rs", "Cargo.toml", "README.md", "LICENSE", "CHANGELOG.md"]
+
+[lib]
+name = "subscriptions"
+
+[features]
+default = ["postgres"]
+postgres = ["laravel-rust/database-postgres", "tenancy?/postgres"]
+mysql = ["laravel-rust/database-mysql", "tenancy?/mysql"]
+sqlite = ["laravel-rust/database-sqlite", "tenancy?/sqlite"]
+# Tenants as subscribers, central/tenant realms (laravel-rust-tenants).
+tenancy = ["dep:tenancy"]
+
+[dependencies]
+laravel-rust = { version = "=0.3.0", default-features = false }
+tenancy = { package = "laravel-rust-tenants", version = "0.4", default-features = false, optional = true }
+async-trait = "0.1"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "sync", "macros", "time"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "test-util"] }
