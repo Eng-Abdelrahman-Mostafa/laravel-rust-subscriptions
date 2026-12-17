@@ -1,20 +1,38 @@
 //! The service provider.
 //!
-//! ```ignore
+//! ```no_run
+//! # use laravel::Application;
+//! # use subscriptions::provider::SubscriptionsServiceProvider;
+//! # use subscriptions::{ChargeOutcome, Subscriber, model::Invoice, period::Window};
+//! # struct MyGateway;
+//! # #[async_trait::async_trait]
+//! # impl subscriptions::service::PaymentGateway for MyGateway {
+//! #     async fn charge(&self, _: &Invoice) -> subscriptions::Result<ChargeOutcome> {
+//! #         Ok(ChargeOutcome::Pending { url: None })
+//! #     }
+//! # }
+//! # struct StorageMeter;
+//! # #[async_trait::async_trait]
+//! # impl subscriptions::service::Meter for StorageMeter {
+//! #     async fn measure(&self, _: &Subscriber, _: &Window) -> subscriptions::Result<i64> { Ok(0) }
+//! # }
 //! Application::configure()
 //!     .with_providers(|providers| {
 //!         providers.add(SubscriptionsServiceProvider::new().configure(|builder| {
 //!             builder.gateway(MyGateway).meter("storage_bytes", StorageMeter)
 //!         }));
 //!     })
+//! # ;
 //! ```
 //!
 //! It reads [`SubscriptionsConfig`] from the environment (unless the application set one),
 //! registers [`Subscriptions`] as a singleton, adds the migrations, and registers the
 //! `subscriptions:*` commands. Schedule the job in the application:
 //!
-//! ```ignore
+//! ```no_run
+//! # laravel::Application::configure().with_schedule(|schedule, _| {
 //! schedule.command("subscriptions:process").hourly();
+//! # });
 //! ```
 
 use std::sync::Arc;

@@ -3,12 +3,14 @@
 //! The service provider registers it from the environment in its `config` hook, so an application
 //! can change any field afterwards:
 //!
-//! ```ignore
+//! ```no_run
+//! # use laravel::Application;
 //! Application::configure().with_config(|config, _| {
 //!     let subscriptions = config.section_mut::<subscriptions::SubscriptionsConfig>();
 //!     subscriptions.timezone = "Africa/Cairo".into();
 //!     subscriptions.fallback_plans.insert("tenant".into(), "free".into());
 //! })
+//! # ;
 //! ```
 //!
 //! | Variable | Field | Default |

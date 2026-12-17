@@ -1,13 +1,21 @@
 //! HTTP middleware and handlers (requirements R34, R35).
 //!
-//! ```ignore
+//! ```no_run
 //! use subscriptions::http::{ConsumeFeature, RequireFeature, RequireSubscription, snapshot_handler};
+//! # async fn grade() -> &'static str { "" }
+//! # async fn ask() -> &'static str { "" }
 //!
+//! # laravel::Application::configure().with_routing(|routing, _| { routing.routes(|route| {
 //! route.middleware(RequireSubscription::new()).group(|route| {
-//!     route.middleware(RequireFeature::new("ai_grading")).post("/grade", grade);
-//!     route.middleware(ConsumeFeature::new("ai_credits", 1)).post("/ask", ask);
+//!     route.middleware(RequireFeature::new("ai_grading")).group(|route| {
+//!         route.post("/grade", grade);
+//!     });
+//!     route.middleware(ConsumeFeature::new("ai_credits", 1)).group(|route| {
+//!         route.post("/ask", ask);
+//!     });
 //!     route.get("/entitlements", snapshot_handler);
 //! });
+//! # }); });
 //! ```
 //!
 //! A denial is always JSON:

@@ -5,8 +5,11 @@
 //! trail (`subs_events`) in the same transaction as the change, so the trail and the data never
 //! disagree. Listen to one type:
 //!
-//! ```ignore
-//! events.listen(async |event: Event<subscriptions::events::SubscriptionExpired>| { .. });
+//! ```no_run
+//! # use laravel::event::Event;
+//! # laravel::Application::configure().with_events(|events, _| {
+//! events.listen(async |event: Event<subscriptions::events::SubscriptionExpired>| { /* … */ });
+//! # });
 //! ```
 //!
 //! or to [`SubscriptionEvent`], which is dispatched for every event with its name. Events are only

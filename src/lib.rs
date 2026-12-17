@@ -27,6 +27,11 @@ pub mod store;
 pub mod subscriber;
 pub mod subscribing;
 
+// Compile every example in the README as a doctest.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
+
 pub use config::{Realm, SubscriptionsConfig};
 pub use error::{Result, SubscriptionError};
 pub use service::{Catalog, ChargeOutcome, Subscriptions, SubscriptionsBuilder};
