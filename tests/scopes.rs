@@ -269,7 +269,7 @@ async fn one_shared_database_keeps_owners_apart() {
             "sshared",
             |p| p,
             None,
-            |tenancy| exercise(tenancy, false),
+            async |_, tenancy| exercise(tenancy, false).await,
         )
         .await;
     }
@@ -284,7 +284,7 @@ async fn a_database_per_tenant_keeps_owners_apart() {
             "spertenant",
             |p| p,
             None,
-            |tenancy| exercise(tenancy, true),
+            async |_, tenancy| exercise(tenancy, true).await,
         )
         .await;
     }
@@ -299,7 +299,7 @@ async fn upgrading_a_tenant_database_marks_its_rows() {
             "supgrade",
             |p| p,
             Some(legacy_migrations),
-            |tenancy| async move {
+            async |_, tenancy| {
                 let tenant = provision(&tenancy).await;
                 let id = tenant.id.to_string();
                 let backfilled = tenancy

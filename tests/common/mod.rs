@@ -474,7 +474,7 @@ pub mod tenancy_app {
     /// Run `test` in an application on `backend` with `isolation`; `provider` customizes the
     /// subscriptions provider (its settings providers); `tenant_migrations` replaces the tenant
     /// migrations (database isolation).
-    pub async fn run<F, Fut>(
+    pub async fn run<F>(
         backend: Backend,
         isolation: &str,
         label: &str,
@@ -482,8 +482,7 @@ pub mod tenancy_app {
         tenant_migrations: Option<fn() -> laravel::db::Migrations>,
         test: F,
     ) where
-        F: FnOnce(Tenancy) -> Fut,
-        Fut: std::future::Future<Output = ()>,
+        F: AsyncFnOnce(&Application, Tenancy),
     {
         eprintln!("{label}: {backend:?}, TENANCY_ISOLATION={isolation}");
         let label = format!("{label}_{}", backend.connection());
@@ -534,7 +533,7 @@ pub mod tenancy_app {
                 tenancy::testing::fresh_central(&tenancy, &migrations)
                     .await
                     .unwrap();
-                let outcome = std::panic::AssertUnwindSafe(test(tenancy.clone()))
+                let outcome = std::panic::AssertUnwindSafe(test(&app, tenancy.clone()))
                     .catch_unwind()
                     .await;
                 tenancy.registry().flush_idle();
