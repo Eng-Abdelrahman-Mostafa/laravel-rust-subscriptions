@@ -542,32 +542,37 @@ impl Subscriptions {
     }
 
     /// Run `body` in this service's scope with its owner's effective configuration.
-    pub(crate) async fn enter<T>(&self, body: impl Future<Output = Result<T>>) -> Result<T> {
-        // Boxed: every public method runs through here, and nested calls would otherwise nest
-        // their whole state machines on the stack.
+    pub(crate) fn enter<'a, T: 'a>(
+        &'a self,
+        body: impl Future<Output = Result<T>> + 'a,
+    ) -> impl Future<Output = Result<T>> + 'a {
+        // Boxed before the state machine is built: every public method runs through here, and
+        // nested calls would otherwise nest their whole state machines on the stack.
         let body = Box::pin(body);
-        let scope = self.store.scope().clone();
-        let owner = scope.owner();
-        let already = EFFECTIVE
-            .try_with(|(current, _)| current == &owner)
-            .unwrap_or(false);
-        let inside = match &scope {
-            Scope::Current => true,
-            #[cfg(feature = "tenancy")]
-            Scope::Central => !tenancy::is_tenant(),
-            #[cfg(not(feature = "tenancy"))]
-            Scope::Central => true,
-            Scope::Tenant(id) => Owner::current().tenant_id() == Some(id.as_str()),
-        };
-        if already && inside {
-            return body.await;
-        }
-        let settings = self.resolve_settings(&owner).await?;
-        let body = EFFECTIVE.scope((owner, settings), body);
-        if inside {
-            body.await
-        } else {
-            scope.run(body).await?
+        async move {
+            let scope = self.store.scope().clone();
+            let owner = scope.owner();
+            let already = EFFECTIVE
+                .try_with(|(current, _)| current == &owner)
+                .unwrap_or(false);
+            let inside = match &scope {
+                Scope::Current => true,
+                #[cfg(feature = "tenancy")]
+                Scope::Central => !tenancy::is_tenant(),
+                #[cfg(not(feature = "tenancy"))]
+                Scope::Central => true,
+                Scope::Tenant(id) => Owner::current().tenant_id() == Some(id.as_str()),
+            };
+            if already && inside {
+                return body.await;
+            }
+            let settings = self.resolve_settings(&owner).await?;
+            let body = EFFECTIVE.scope((owner, settings), body);
+            if inside {
+                body.await
+            } else {
+                Box::pin(scope.run(body)).await?
+            }
         }
     }
 

@@ -680,7 +680,9 @@ The realms still work and now only pick the default scope: `Realm::Central` defa
 `subscriptions:process` without options processes the central records; `--tenants` (or
 `--scope all-tenants`) runs it inside every tenant, and `--scope tenant:<id>` for one.
 
-Upgrading from 0.1.2 adds `tenant_id` to every table (`2026_12_17_000006`), turns the unique keys
+**Upgrading from 0.1.2:** if the platform's subscriptions of its tenants are read inside tenant
+requests with the default realm, set `SUBSCRIPTIONS_REALM=central` (or call `.central()`):
+`Scope::Current` inside a tenant now means that tenant's own records. The migration adds `tenant_id` to every table (`2026_12_17_000006`), turns the unique keys
 into per-owner ones and, on MySQL, narrows `subscriber_type` to 100 characters (the length the
 gate tables already used) so the keys fit in 3072 bytes. In a shared database, existing rows
 become central; run inside a tenant's own database or schema (`tenants:migrate`), the migration
@@ -701,12 +703,15 @@ the subscription when it starts or renews), reminders and dunning, invoice numbe
 # async fn example() -> subscriptions::Result<()> {
 use laravel::Application;
 use serde_json::json;
-use subscriptions::overrides::DatabaseSettings;
+use subscriptions::overrides::{CachedSettings, DatabaseSettings};
 use subscriptions::provider::SubscriptionsServiceProvider;
 use subscriptions::{Owner, Scope, Subscriptions, SubscriptionsSettings};
 
 Application::configure().with_providers(|providers| {
-    providers.add(SubscriptionsServiceProvider::new().settings(DatabaseSettings::new()));
+    // Settings are resolved on every call: cache the table (a minute by default).
+    providers.add(
+        SubscriptionsServiceProvider::new().settings(CachedSettings::new(DatabaseSettings::new())),
+    );
 });
 
 // An admin screen: suspension is the platform's call; one tenant gives no trials and ten days
@@ -723,7 +728,9 @@ let same = Subscriptions::current().await?.for_tenant("acme").settings().await?;
 # Ok(()) }
 ```
 
-Providers added later win. `DatabaseSettings` reads and writes a spatie/laravel-settings
+Providers added later win. Every service call resolves its owner's settings once (nested calls
+reuse them), so wrap database-backed providers in `CachedSettings` and call its `forget(&owner)`
+after an admin changes a value. `DatabaseSettings` reads and writes a spatie/laravel-settings
 compatible `settings` table (`subscriptions::migrations::settings_table()`): in the central
 database with a `tenant:<id>:` group prefix, or in each tenant's own database with a database per
 tenant. `StaticSettings`, `EnvSettings` (`SUBSCRIPTIONS__GRACE_DAYS`,

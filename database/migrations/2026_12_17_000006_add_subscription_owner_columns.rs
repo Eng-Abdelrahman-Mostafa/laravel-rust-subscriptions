@@ -7,6 +7,30 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     let config = crate::migrations::config()?;
     let t = |name: &str| config.table_name(name);
 
+    // MySQL caps an index at 3072 bytes (768 utf8mb4 characters): three 255-character columns
+    // plus `tenant_id` don't fit, so the subscriber type gets the 100 characters the gate tables
+    // already give it. A stored type longer than that makes this migration fail; it runs first,
+    // before anything else changes (MySQL doesn't roll DDL back).
+    if matches!(
+        tx.driver(),
+        laravel::db::Driver::MySql | laravel::db::Driver::MariaDb
+    ) {
+        for name in [
+            "subscriptions",
+            "trials",
+            "feature_trials",
+            "usage",
+            "usage_records",
+        ] {
+            let table = crate::sql::quote(tx.driver(), &t(name))?;
+            tx.query(laravel::db::AssertSqlSafe(format!(
+                "ALTER TABLE {table} MODIFY `subscriber_type` VARCHAR(100) NOT NULL"
+            )))
+            .update()
+            .await?;
+        }
+    }
+
     for name in crate::migrations::TABLES {
         let table_name = t(name);
         tx.schema()
@@ -40,29 +64,6 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
                     .name(format!("{table_name}_owner_uq"));
             })
             .await?;
-    }
-
-    // MySQL caps an index at 3072 bytes (768 utf8mb4 characters): three 255-character columns
-    // plus `tenant_id` don't fit, so the subscriber type gets the 100 characters the gate tables
-    // already give it. A stored type longer than that makes this migration fail.
-    if matches!(
-        tx.driver(),
-        laravel::db::Driver::MySql | laravel::db::Driver::MariaDb
-    ) {
-        for name in [
-            "subscriptions",
-            "trials",
-            "feature_trials",
-            "usage",
-            "usage_records",
-        ] {
-            let table = crate::sql::quote(tx.driver(), &t(name))?;
-            tx.query(laravel::db::AssertSqlSafe(format!(
-                "ALTER TABLE {table} MODIFY `subscriber_type` VARCHAR(100) NOT NULL"
-            )))
-            .update()
-            .await?;
-        }
     }
 
     // Named composite unique keys: (table, old name, columns).

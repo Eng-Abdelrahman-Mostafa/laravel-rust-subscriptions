@@ -43,9 +43,14 @@ All notable changes to this crate are documented here. The format follows
 Run the new migration wherever the tables are (`migrate`, and `tenants:migrate` for tenant
 databases). Behaviour that changes for existing data:
 
-- **One shared database with tenancy:** the migration can't tell whose a row was, so every
-  existing row becomes central. A service in `Scope::Current` inside a tenant (`Realm::Default`
-  or `Realm::Tenant`) no longer sees them; move a tenant's rows with
+- **Platform plans read inside tenant requests (the common SaaS setup):** if the platform's
+  subscriptions of its tenants live in the central or a shared database and you read them from
+  inside tenant requests with `Realm::Default` or `Realm::Named`, those calls now run in
+  `Scope::Current`, which inside a tenant means that tenant's records, so every tenant reads as
+  unsubscribed. Set `SUBSCRIPTIONS_REALM=central` (`Realm::Central` defaults to
+  `Scope::Central`), or use `subs.central()` and `.scope(Scope::Central)` on the middleware.
+- **One shared database holding tenants' own records:** the migration can't tell whose a row
+  was, so every existing row becomes central. Move a tenant's rows with
   `UPDATE subs_<table> SET tenant_id = '<id>' WHERE …` for each table.
 - **A database per tenant:** `tenants:migrate` marks each tenant's existing rows as its own;
   nothing else to do.

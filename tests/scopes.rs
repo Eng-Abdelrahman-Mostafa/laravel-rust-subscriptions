@@ -75,6 +75,30 @@ async fn tenant_rows_in_central_database() -> i64 {
         .unwrap()
 }
 
+/// How many subscription rows in `tenant`'s scope (its own database with database isolation)
+/// belong to someone else.
+async fn foreign_rows_in(tenancy: &Tenancy, tenant: &Tenant) -> i64 {
+    let id = tenant.id.to_string();
+    tenancy
+        .run(tenant.clone(), async move {
+            let mut total = 0;
+            for table in subscriptions::migrations::TABLES {
+                total += laravel::db::default_connection()
+                    .unwrap()
+                    .query(laravel::db::AssertSqlSafe(format!(
+                        "SELECT COUNT(*) FROM subs_{table} WHERE tenant_id <> '{id}'"
+                    )))
+                    .scalar::<i64>()
+                    .await
+                    .unwrap()
+                    .unwrap_or(0);
+            }
+            total
+        })
+        .await
+        .unwrap()
+}
+
 async fn exercise(tenancy: Tenancy, per_tenant: bool) {
     let subs = Subscriptions::current().await.unwrap();
     assert_eq!(subs.scope(), &Scope::Current);
@@ -238,6 +262,37 @@ async fn exercise(tenancy: Tenancy, per_tenant: bool) {
     assert_eq!(in_a.unwrap(), Some(1));
     assert_eq!(in_b, Some(1));
     assert_eq!(used(&sa, &student(), "ai_credits").await, Some(1));
+
+    // Central records written from inside a tenant scope land centrally.
+    tenancy
+        .run(a.clone(), {
+            let (subs, a) = (subs.clone(), a.clone());
+            async move {
+                subs.central()
+                    .try_consume(&tenant_subscriber(&a), "ai_credits", 1, None)
+                    .await
+                    .unwrap();
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        used(&central, &tenant_subscriber(&a), "ai_credits").await,
+        Some(2)
+    );
+    if per_tenant {
+        assert_eq!(tenant_rows_in_central_database().await, 0);
+        assert_eq!(
+            foreign_rows_in(&tenancy, &a).await,
+            0,
+            "only A's rows in A's database"
+        );
+        assert_eq!(
+            foreign_rows_in(&tenancy, &b).await,
+            0,
+            "only B's rows in B's database"
+        );
+    }
 
     // A spawned task keeps its tenant.
     let spawned = tenancy
