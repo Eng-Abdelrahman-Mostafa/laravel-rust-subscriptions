@@ -449,9 +449,9 @@ All of them arrive as `SubscriptionEvent`:
 
 ```rust
 .with_events(|events, _| {
-    events.listen(async |event: laravel::events::Event<subscriptions::events::SubscriptionEvent>| {
-        // event.kind, subscriber, subscription_id, from/to status, data
-        Ok(())
+    events.listen(async |event: laravel::event::Event<subscriptions::events::SubscriptionEvent>| {
+        // event.kind, event.subscriber, event.subscription_id, event.from / event.to, event.data
+        notify_admins(&event).await;
     });
 })
 ```
