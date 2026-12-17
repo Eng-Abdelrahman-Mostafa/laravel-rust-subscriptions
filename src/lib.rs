@@ -5,12 +5,14 @@
 
 pub mod billing;
 pub mod catalog;
+pub mod commands;
 pub mod config;
 pub mod entitlement;
 pub mod entitlements;
 pub mod error;
 pub mod events;
 pub mod gates;
+pub mod http;
 pub mod integrations;
 pub mod lifecycle;
 pub mod migrations;
@@ -18,6 +20,7 @@ pub mod model;
 pub mod period;
 pub mod pricing;
 pub mod process;
+pub mod provider;
 pub mod service;
 pub mod sql;
 pub mod store;

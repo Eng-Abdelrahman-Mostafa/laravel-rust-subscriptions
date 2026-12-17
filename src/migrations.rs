@@ -21,14 +21,19 @@ pub(crate) fn config() -> laravel::Result<SubscriptionsConfig> {
         .get::<SubscriptionsConfig>()
         .cloned()
         .unwrap_or_default();
-    // Validate every table name once, up front.
+    validate(&config)?;
+    Ok(config)
+}
+
+/// Check that every table name the configuration produces is a valid identifier.
+pub(crate) fn validate(config: &SubscriptionsConfig) -> laravel::Result<()> {
     for table in TABLES {
         config.table(table)?;
     }
     if config.table_prefix.len() > 40 {
         return Err(SubscriptionError::Config("the table prefix is longer than 40 characters".into()).into());
     }
-    Ok(config)
+    Ok(())
 }
 
 /// Every table the package creates, without the prefix.

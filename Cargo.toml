@@ -31,6 +31,8 @@ laravel-rust = { version = "=0.3.0", default-features = false }
 # The migrator, to run the package's migrations on a connection of your choice; the `laravel`
 # facade re-exports `Migrations` but not `Migrator`. Pinned to the facade's exact version.
 laravel_database = { package = "laravel-rust-database", version = "=0.3.0", default-features = false }
+# `user_id` (the signed-in user of a request whatever its type) isn't re-exported by the facade.
+laravel_http = { package = "laravel-rust-http", version = "=0.3.0", default-features = false, features = ["database"] }
 tenancy = { package = "laravel-rust-tenants", version = "0.4", default-features = false, optional = true }
 money = { package = "laravel-rust-money", version = "0.1", path = "../laravel-rust-money", default-features = false, optional = true }
 async-trait = "0.1"

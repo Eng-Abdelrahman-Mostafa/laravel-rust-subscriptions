@@ -2240,6 +2240,7 @@ dependencies = [
  "futures",
  "laravel-rust",
  "laravel-rust-database",
+ "laravel-rust-http",
  "laravel-rust-money",
  "laravel-rust-tenants",
  "serde",
