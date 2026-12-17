@@ -199,7 +199,11 @@ impl Catalog {
     /// The prices of a plan, in listing order.
     #[must_use]
     pub fn prices_of(&self, plan_id: i64) -> Vec<&Price> {
-        let mut prices: Vec<&Price> = self.prices.iter().filter(|p| p.plan_id == plan_id).collect();
+        let mut prices: Vec<&Price> = self
+            .prices
+            .iter()
+            .filter(|p| p.plan_id == plan_id)
+            .collect();
         prices.sort_by_key(|price| (price.sort_order, price.id));
         prices
     }
@@ -281,7 +285,10 @@ impl std::fmt::Debug for Subscriptions {
         f.debug_struct("Subscriptions")
             .field("realm", &self.inner.config.realm)
             .field("meters", &self.inner.meters.keys().collect::<Vec<_>>())
-            .field("conditions", &self.inner.conditions.keys().collect::<Vec<_>>())
+            .field(
+                "conditions",
+                &self.inner.conditions.keys().collect::<Vec<_>>(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -320,7 +327,11 @@ impl SubscriptionsBuilder {
 
     /// Register a named content-gate condition.
     #[must_use]
-    pub fn condition(mut self, name: impl Into<String>, condition: impl Condition + 'static) -> Self {
+    pub fn condition(
+        mut self,
+        name: impl Into<String>,
+        condition: impl Condition + 'static,
+    ) -> Self {
         self.conditions.insert(name.into(), Arc::new(condition));
         self
     }
@@ -485,7 +496,14 @@ impl Subscriptions {
             Ok(Some(generation)) => generation,
             _ => {
                 let generation = Self::now().as_nanosecond().to_string();
-                if let Err(error) = cache.put(&key, &generation, std::time::Duration::from_secs(86_400 * 30)).await {
+                if let Err(error) = cache
+                    .put(
+                        &key,
+                        &generation,
+                        std::time::Duration::from_secs(86_400 * 30),
+                    )
+                    .await
+                {
                     tracing::warn!(%error, "writing the subscriptions catalog generation failed");
                 }
                 generation
@@ -587,7 +605,11 @@ impl Subscriptions {
         let key = format!("{prefix}:generation");
         let generation = format!("{}-{}", Self::now().as_nanosecond(), std::process::id());
         if let Err(error) = cache
-            .put(&key, &generation, std::time::Duration::from_secs(86_400 * 30))
+            .put(
+                &key,
+                &generation,
+                std::time::Duration::from_secs(86_400 * 30),
+            )
             .await
         {
             tracing::warn!(%error, "replacing the subscriptions catalog generation failed");
@@ -597,7 +619,12 @@ impl Subscriptions {
     // ----- facts ---------------------------------------------------------------------------
 
     /// The entitlement facts of a subscriber.
-    pub(crate) fn facts(&self, catalog: &Catalog, subscriber: &Subscriber, rows: &SubscriberRows) -> Facts {
+    pub(crate) fn facts(
+        &self,
+        catalog: &Catalog,
+        subscriber: &Subscriber,
+        rows: &SubscriberRows,
+    ) -> Facts {
         let mut facts = Facts::empty(subscriber.clone());
         for subscription in &rows.subscriptions {
             let Some(plan) = catalog.plan_by_id(subscription.plan_id) else {
@@ -657,10 +684,14 @@ impl Subscriptions {
         if listing && !plan.is_public {
             return false;
         }
-        if !plan.subscriber_types.iter().any(|kind| *kind == subscriber.kind) {
+        if !plan.subscriber_types.contains(&subscriber.kind) {
             return false;
         }
-        plan.all_audiences || plan.audiences.iter().any(|audience| audiences.contains(audience))
+        plan.all_audiences
+            || plan
+                .audiences
+                .iter()
+                .any(|audience| audiences.contains(audience))
     }
 
     // ----- writes --------------------------------------------------------------------------

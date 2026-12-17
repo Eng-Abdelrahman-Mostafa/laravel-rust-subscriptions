@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::lifecycle::{self, Derived};
 use crate::model::{
-    Display, Feature, FeatureKind, FeatureOverride, FeatureTrial, OverrideMode, Overage, Plan,
+    Display, Feature, FeatureKind, FeatureOverride, FeatureTrial, Overage, OverrideMode, Plan,
     PlanFeature, ResetPeriod, Subscription, SubscriptionAddon,
 };
 use crate::subscriber::Subscriber;
@@ -47,7 +47,9 @@ impl Registry {
     /// The feature with row id `id`.
     #[must_use]
     pub fn by_id(&self, id: i64) -> Option<&Feature> {
-        self.keys_by_id.get(&id).and_then(|key| self.by_key.get(key))
+        self.keys_by_id
+            .get(&id)
+            .and_then(|key| self.by_key.get(key))
     }
 
     /// Every feature, ordered by sort order then key.
@@ -257,7 +259,12 @@ pub enum Resolution {
 
 /// Decide whether `feature_key` is granted to the subscriber of `facts` at `now`.
 #[must_use]
-pub fn resolve(registry: &Registry, facts: &Facts, feature_key: &str, now: Timestamp) -> Resolution {
+pub fn resolve(
+    registry: &Registry,
+    facts: &Facts,
+    feature_key: &str,
+    now: Timestamp,
+) -> Resolution {
     let deny = |reason| Resolution::Denied(Denial { reason });
     let Some(feature) = registry.get(feature_key) else {
         return deny(Reason::UnknownFeature);
@@ -294,7 +301,11 @@ pub fn resolve(registry: &Registry, facts: &Facts, feature_key: &str, now: Times
         .collect();
 
     let mut grant: Option<Grant> = None;
-    let add = |grant: &mut Option<Grant>, source: Source, limit: Option<i64>, settings: Option<&PlanFeature>, sub: Option<&Subscription>| {
+    let add = |grant: &mut Option<Grant>,
+               source: Source,
+               limit: Option<i64>,
+               settings: Option<&PlanFeature>,
+               sub: Option<&Subscription>| {
         match grant {
             None => {
                 let mut fresh = defaults(source, limit);
@@ -320,16 +331,34 @@ pub fn resolve(registry: &Registry, facts: &Facts, feature_key: &str, now: Times
 
     for subscription in &entitled {
         if let Some(settings) = subscription.plan.feature(feature.id).filter(|s| s.enabled) {
-            add(&mut grant, Source::Plan, settings.limit, Some(settings), Some(&subscription.subscription));
+            add(
+                &mut grant,
+                Source::Plan,
+                settings.limit,
+                Some(settings),
+                Some(&subscription.subscription),
+            );
         } else if feature.every_plan {
-            add(&mut grant, Source::EveryPlan, None, None, Some(&subscription.subscription));
+            add(
+                &mut grant,
+                Source::EveryPlan,
+                None,
+                None,
+                Some(&subscription.subscription),
+            );
         }
         for addon in &subscription.addons {
             if let Some(settings) = addon.plan.feature(feature.id).filter(|s| s.enabled) {
                 let limit = settings
                     .limit
                     .map(|limit| limit.saturating_mul(addon.addon.quantity.max(0)));
-                add(&mut grant, Source::Addon, limit, Some(settings), Some(&subscription.subscription));
+                add(
+                    &mut grant,
+                    Source::Addon,
+                    limit,
+                    Some(settings),
+                    Some(&subscription.subscription),
+                );
             }
         }
     }
@@ -337,7 +366,13 @@ pub fn resolve(registry: &Registry, facts: &Facts, feature_key: &str, now: Times
         && let Some(fallback) = &facts.fallback
     {
         if let Some(settings) = fallback.feature(feature.id).filter(|s| s.enabled) {
-            add(&mut grant, Source::Fallback, settings.limit, Some(settings), None);
+            add(
+                &mut grant,
+                Source::Fallback,
+                settings.limit,
+                Some(settings),
+                None,
+            );
         } else if feature.every_plan {
             add(&mut grant, Source::Fallback, None, None, None);
         }
@@ -365,7 +400,9 @@ pub fn resolve(registry: &Registry, facts: &Facts, feature_key: &str, now: Times
             (OverrideMode::Enable, Some(_)) => {}
             (OverrideMode::Enable, None) => grant = Some(defaults(Source::Override, o.value)),
             (OverrideMode::Add, Some(existing)) => {
-                existing.limit = existing.limit.map(|l| l.saturating_add(o.value.unwrap_or(0)));
+                existing.limit = existing
+                    .limit
+                    .map(|l| l.saturating_add(o.value.unwrap_or(0)));
             }
             (OverrideMode::Add | OverrideMode::Set, None) => {
                 grant = Some(defaults(Source::Override, Some(o.value.unwrap_or(0))));
@@ -547,9 +584,17 @@ impl Decision {
                     decision.unlimited = true;
                     return decision;
                 }
-                let used = if grant.trial_id.is_some() { grant.trial_uses } else { used };
+                let used = if grant.trial_id.is_some() {
+                    grant.trial_uses
+                } else {
+                    used
+                };
                 decision.used = Some(used);
-                decision.resets_at = if grant.trial_id.is_some() { None } else { resets_at };
+                decision.resets_at = if grant.trial_id.is_some() {
+                    None
+                } else {
+                    resets_at
+                };
                 match grant.limit {
                     None => {
                         decision.unlimited = true;
@@ -765,14 +810,26 @@ mod tests {
     fn fails_closed() {
         let registry = registry();
         let empty = Facts::empty(Subscriber::new("tenant", 1));
-        assert_eq!(denied(resolve(&registry, &empty, "nope", now())), Reason::UnknownFeature);
-        assert_eq!(denied(resolve(&registry, &empty, "store", now())), Reason::NoSubscription);
+        assert_eq!(
+            denied(resolve(&registry, &empty, "nope", now())),
+            Reason::UnknownFeature
+        );
+        assert_eq!(
+            denied(resolve(&registry, &empty, "store", now())),
+            Reason::NoSubscription
+        );
         // A feature the plan doesn't list is denied, never allowed by default (invariant I3).
         let facts = facts_with(vec![SubscriptionFacts {
-            plan: PlanFacts { plan: plan(1, "basic"), features: vec![] },
+            plan: PlanFacts {
+                plan: plan(1, "basic"),
+                features: vec![],
+            },
             ..pro("2026-07-01T00:00:00Z")
         }]);
-        assert_eq!(denied(resolve(&registry, &facts, "store", now())), Reason::NotInPlan);
+        assert_eq!(
+            denied(resolve(&registry, &facts, "store", now())),
+            Reason::NotInPlan
+        );
     }
 
     #[test]
@@ -786,7 +843,10 @@ mod tests {
 
         // In grace: still granted (invariant I6: grace keeps the plan).
         let grace = facts_with(vec![pro("2026-06-12T00:00:00Z")]);
-        assert!(matches!(resolve(&registry, &grace, "store", now()), Resolution::Granted(_)));
+        assert!(matches!(
+            resolve(&registry, &grace, "store", now()),
+            Resolution::Granted(_)
+        ));
         // Suspended after grace: inactive.
         let suspended = facts_with(vec![pro("2026-06-01T00:00:00Z")]);
         assert_eq!(
@@ -799,7 +859,10 @@ mod tests {
             Source::Always
         );
         let empty = Facts::empty(Subscriber::new("tenant", 1));
-        assert!(matches!(resolve(&registry, &empty, "billing", now()), Resolution::Granted(_)));
+        assert!(matches!(
+            resolve(&registry, &empty, "billing", now()),
+            Resolution::Granted(_)
+        ));
         // Every-plan features need an entitled subscription.
         assert_eq!(
             granted(resolve(&registry, &facts, "settings", now())).source,
@@ -816,10 +879,22 @@ mod tests {
         let registry = registry();
         let mut facts = facts_with(vec![pro("2026-07-01T00:00:00Z")]);
         facts.subscriptions[0].addons.push(AddonFacts {
-            addon: SubscriptionAddon { id: 1, subscription_id: 10, plan_id: 2, price_id: None, quantity: 3 },
-            plan: PlanFacts { plan: plan(2, "extra-credits"), features: vec![pf(2, 2, Some(50))] },
+            addon: SubscriptionAddon {
+                id: 1,
+                subscription_id: 10,
+                plan_id: 2,
+                price_id: None,
+                quantity: 3,
+            },
+            plan: PlanFacts {
+                plan: plan(2, "extra-credits"),
+                features: vec![pf(2, 2, Some(50))],
+            },
         });
-        assert_eq!(granted(resolve(&registry, &facts, "ai_credits", now())).limit, Some(250));
+        assert_eq!(
+            granted(resolve(&registry, &facts, "ai_credits", now())).limit,
+            Some(250)
+        );
 
         let mut o = FeatureOverride {
             id: 1,
@@ -834,21 +909,36 @@ mod tests {
             source: "manual".into(),
         };
         facts.overrides.push(o.clone());
-        assert_eq!(granted(resolve(&registry, &facts, "ai_credits", now())).limit, Some(260));
+        assert_eq!(
+            granted(resolve(&registry, &facts, "ai_credits", now())).limit,
+            Some(260)
+        );
         // Expired overrides are ignored.
         assert_eq!(
-            granted(resolve(&registry, &facts, "ai_credits", at("2026-07-02T00:00:00Z"))).limit,
+            granted(resolve(
+                &registry,
+                &facts,
+                "ai_credits",
+                at("2026-07-02T00:00:00Z")
+            ))
+            .limit,
             // the subscription is in grace then; the add-on still applies
             Some(250)
         );
         o.id = 2;
         o.mode = OverrideMode::Unlimited;
         facts.overrides.push(o.clone());
-        assert_eq!(granted(resolve(&registry, &facts, "ai_credits", now())).limit, None);
+        assert_eq!(
+            granted(resolve(&registry, &facts, "ai_credits", now())).limit,
+            None
+        );
         o.id = 3;
         o.mode = OverrideMode::Disable;
         facts.overrides.push(o);
-        assert_eq!(denied(resolve(&registry, &facts, "ai_credits", now())), Reason::Disabled);
+        assert_eq!(
+            denied(resolve(&registry, &facts, "ai_credits", now())),
+            Reason::Disabled
+        );
     }
 
     #[test]
@@ -867,7 +957,10 @@ mod tests {
             reason: Some("partner".into()),
             source: "manual".into(),
         });
-        assert_eq!(granted(resolve(&registry, &facts, "store", now())).source, Source::Override);
+        assert_eq!(
+            granted(resolve(&registry, &facts, "store", now())).source,
+            Source::Override
+        );
 
         facts.feature_trials.push(FeatureTrial {
             id: 7,
@@ -884,7 +977,12 @@ mod tests {
         assert_eq!(trial.limit, Some(5));
         assert_eq!(trial.trial_uses, 2);
         assert_eq!(
-            denied(resolve(&registry, &facts, "ai_credits", at("2026-06-21T00:00:00Z"))),
+            denied(resolve(
+                &registry,
+                &facts,
+                "ai_credits",
+                at("2026-06-21T00:00:00Z")
+            )),
             Reason::NoSubscription
         );
     }
@@ -893,12 +991,21 @@ mod tests {
     fn fallback_plans_apply_only_without_an_entitled_subscription() {
         let registry = registry();
         let mut facts = Facts::empty(Subscriber::new("tenant", 1));
-        facts.fallback = Some(PlanFacts { plan: plan(9, "free"), features: vec![pf(9, 2, Some(5))] });
+        facts.fallback = Some(PlanFacts {
+            plan: plan(9, "free"),
+            features: vec![pf(9, 2, Some(5))],
+        });
         let grant = granted(resolve(&registry, &facts, "ai_credits", now()));
         assert_eq!((grant.source, grant.limit), (Source::Fallback, Some(5)));
-        assert_eq!(denied(resolve(&registry, &facts, "store", now())), Reason::NotInPlan);
+        assert_eq!(
+            denied(resolve(&registry, &facts, "store", now())),
+            Reason::NotInPlan
+        );
         facts.subscriptions.push(pro("2026-07-01T00:00:00Z"));
-        assert_eq!(granted(resolve(&registry, &facts, "ai_credits", now())).limit, Some(100));
+        assert_eq!(
+            granted(resolve(&registry, &facts, "ai_credits", now())).limit,
+            Some(100)
+        );
     }
 
     #[test]
@@ -908,10 +1015,15 @@ mod tests {
         let feature = registry.get("ai_credits").unwrap();
         let resolution = resolve(&registry, &facts, "ai_credits", now());
         let resets = Some(at("2026-07-01T00:00:00Z"));
-        let ok = Decision::from_resolution(feature, &resolution, Display::LockedTeaser, 99, resets, 1);
+        let ok =
+            Decision::from_resolution(feature, &resolution, Display::LockedTeaser, 99, resets, 1);
         assert!(ok.allowed);
-        assert_eq!((ok.limit, ok.used, ok.remaining), (Some(100), Some(99), Some(1)));
-        let over = Decision::from_resolution(feature, &resolution, Display::LockedTeaser, 100, resets, 1);
+        assert_eq!(
+            (ok.limit, ok.used, ok.remaining),
+            (Some(100), Some(99), Some(1))
+        );
+        let over =
+            Decision::from_resolution(feature, &resolution, Display::LockedTeaser, 100, resets, 1);
         assert!(!over.allowed);
         assert_eq!(over.reason, Some(Reason::QuotaExceeded));
         assert!(over.visible);
@@ -919,7 +1031,9 @@ mod tests {
         let store = registry.get("store").unwrap();
         let denied = Decision::from_resolution(
             store,
-            &Resolution::Denied(Denial { reason: Reason::NotInPlan }),
+            &Resolution::Denied(Denial {
+                reason: Reason::NotInPlan,
+            }),
             Display::Hidden,
             0,
             None,
@@ -929,7 +1043,9 @@ mod tests {
         // Display never grants (invariant I14).
         let teaser = Decision::from_resolution(
             store,
-            &Resolution::Denied(Denial { reason: Reason::NotInPlan }),
+            &Resolution::Denied(Denial {
+                reason: Reason::NotInPlan,
+            }),
             Display::LockedTeaser,
             0,
             None,
@@ -947,7 +1063,8 @@ mod tests {
         let feature = registry.get("max_students").unwrap();
         let resolution = resolve(&registry, &facts, "max_students", now());
         assert_eq!(granted(resolution.clone()).unit_price, Some(300));
-        let decision = Decision::from_resolution(feature, &resolution, Display::Hidden, 650, None, 1);
+        let decision =
+            Decision::from_resolution(feature, &resolution, Display::Hidden, 650, None, 1);
         assert!(decision.allowed && decision.over);
         assert_eq!(decision.remaining, Some(0));
     }

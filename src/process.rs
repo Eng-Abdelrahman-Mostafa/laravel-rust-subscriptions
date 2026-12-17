@@ -95,7 +95,10 @@ impl Subscriptions {
             for subscription in page {
                 report.examined += 1;
                 let id = subscription.id;
-                if let Err(error) = self.process_one(&catalog, subscription, dry_run, &mut report).await {
+                if let Err(error) = self
+                    .process_one(&catalog, subscription, dry_run, &mut report)
+                    .await
+                {
                     tracing::warn!(%error, subscription = id, "processing a subscription failed");
                     report.errors.push((id, error.to_string()));
                 }
@@ -116,13 +119,18 @@ impl Subscriptions {
 
         // 1. A pause whose resume time has come.
         if subscription.paused_at.is_some() && subscription.resumes_at.is_some_and(|at| at <= now) {
-            report.push(&subscription, "resume", json!({"resumes_at": subscription.resumes_at}));
+            report.push(
+                &subscription,
+                "resume",
+                json!({"resumes_at": subscription.resumes_at}),
+            );
             if dry_run {
                 return Ok(());
             }
             self.write(async |connection, outbox| {
                 let mut fresh = self.load_subscription(connection, id).await?;
-                self.finish_pause(connection, outbox, &mut fresh, Status::Paused).await
+                self.finish_pause(connection, outbox, &mut fresh, Status::Paused)
+                    .await
             })
             .await?;
             subscription = self.reload(id).await?;
@@ -164,7 +172,11 @@ impl Subscriptions {
             && state.status != Status::Expired
             && subscription.suspended_at.is_none()
         {
-            report.push(&subscription, "renew_comped", json!({"period_end": state.period_end}));
+            report.push(
+                &subscription,
+                "renew_comped",
+                json!({"period_end": state.period_end}),
+            );
             if dry_run {
                 return Ok(());
             }
@@ -180,8 +192,16 @@ impl Subscriptions {
             let open = self.store().open_invoices(&connection, id).await?;
             drop(connection);
             if open.is_empty() {
-                let key = format!("renewal:{}:{}", id, state.period_end.map_or(0, |end| end.as_second()));
-                report.push(&subscription, "renew", json!({"idempotency_key": key, "period_end": state.period_end}));
+                let key = format!(
+                    "renewal:{}:{}",
+                    id,
+                    state.period_end.map_or(0, |end| end.as_second())
+                );
+                report.push(
+                    &subscription,
+                    "renew",
+                    json!({"idempotency_key": key, "period_end": state.period_end}),
+                );
                 if !dry_run {
                     let renewal = self.renew(id, 1, self.gateway().is_some()).await;
                     match renewal {
@@ -200,10 +220,20 @@ impl Subscriptions {
 
         // 5. Persist the derived status, with its events.
         let state = Self::state(&subscription);
-        if state.status != subscription.status || state.status == Status::Expired && subscription.ended_at.is_none() {
+        if state.status != subscription.status
+            || state.status == Status::Expired && subscription.ended_at.is_none()
+        {
             let from = subscription.status;
-            let action = if state.status == Status::Expired { "expire" } else { "status" };
-            report.push(&subscription, action, json!({"from": from, "to": state.status}));
+            let action = if state.status == Status::Expired {
+                "expire"
+            } else {
+                "status"
+            };
+            report.push(
+                &subscription,
+                action,
+                json!({"from": from, "to": state.status}),
+            );
             if dry_run {
                 return Ok(());
             }
@@ -216,7 +246,8 @@ impl Subscriptions {
 
         // 6. Reminders, each stage at most once (forward only).
         let state = Self::state(&subscription);
-        self.reminders(&subscription, &state, now, dry_run, report).await
+        self.reminders(&subscription, &state, now, dry_run, report)
+            .await
     }
 
     async fn reload(&self, id: i64) -> Result<Subscription> {
@@ -228,9 +259,15 @@ impl Subscriptions {
         let Some(plan_id) = subscription.scheduled_plan_id else {
             return false;
         };
-        match subscription.scheduled_price_id.and_then(|id| catalog.price(id)) {
+        match subscription
+            .scheduled_price_id
+            .and_then(|id| catalog.price(id))
+        {
             Some(price) => price.amount == 0,
-            None => catalog.prices_of(plan_id).iter().all(|p| !p.active || p.amount == 0),
+            None => catalog
+                .prices_of(plan_id)
+                .iter()
+                .all(|p| !p.active || p.amount == 0),
         }
     }
 
@@ -243,7 +280,10 @@ impl Subscriptions {
             && subscription.suspended_at.is_none()
             && subscription.paused_at.is_none()
             && !state.on_trial
-            && matches!(state.status, Status::Active | Status::PastDue | Status::Suspended)
+            && matches!(
+                state.status,
+                Status::Active | Status::PastDue | Status::Suspended
+            )
             && state.period_end.is_some_and(|end| end <= now)
     }
 
@@ -268,13 +308,16 @@ impl Subscriptions {
             subscription.scheduled_price_id = None;
             subscription.period_start = start;
             subscription.period_end = self.next_end(price, start, now)?;
-            subscription.recurring = price.is_some_and(|p| !p.interval().is_lifetime() && p.interval_count > 0)
+            subscription.recurring = price
+                .is_some_and(|p| !p.interval().is_lifetime() && p.interval_count > 0)
                 || subscription.recurring && price.is_none();
             subscription.dunning_stage = 0;
             subscription.reminder_stage = 0;
             let from = subscription.status;
             subscription.status = Self::state(&subscription).status;
-            self.store().save_subscription(connection, &mut subscription, now).await?;
+            self.store()
+                .save_subscription(connection, &mut subscription, now)
+                .await?;
             self.emit(
                 connection,
                 outbox,
@@ -288,14 +331,20 @@ impl Subscriptions {
             )
             .await?;
             outbox.touch(&subscription.subscriber);
-            self.run_actions(connection, outbox, catalog, &mut subscription).await
+            self.run_actions(connection, outbox, catalog, &mut subscription)
+                .await
         })
         .await
     }
 
     /// The end of the period that contains `now`, starting at `start` (skipping whole periods
     /// that passed while nobody ran the job).
-    fn next_end(&self, price: Option<&crate::model::Price>, start: Timestamp, now: Timestamp) -> Result<Option<Timestamp>> {
+    fn next_end(
+        &self,
+        price: Option<&crate::model::Price>,
+        start: Timestamp,
+        now: Timestamp,
+    ) -> Result<Option<Timestamp>> {
         let mut end = self.period_end_for(price, start, 1)?;
         let mut guard = 0;
         while let Some(current) = end
@@ -369,10 +418,14 @@ impl Subscriptions {
             }
             if to == Status::Expired {
                 outbox.touch(&subscriber);
-                return self.close(connection, outbox, &mut subscription, from, now).await;
+                return self
+                    .close(connection, outbox, &mut subscription, from, now)
+                    .await;
             }
             subscription.status = to;
-            self.store().save_subscription(connection, &mut subscription, now).await?;
+            self.store()
+                .save_subscription(connection, &mut subscription, now)
+                .await?;
             outbox.touch(&subscriber);
             let kind = match to {
                 Status::PastDue => Some(EventKind::EnteredGracePeriod),
@@ -472,7 +525,11 @@ impl Subscriptions {
         let id = subscription.id;
         self.write(async |connection, outbox| {
             let mut fresh = self.load_subscription(connection, id).await?;
-            let current = if dunning { fresh.dunning_stage } else { fresh.reminder_stage };
+            let current = if dunning {
+                fresh.dunning_stage
+            } else {
+                fresh.reminder_stage
+            };
             if reached <= current {
                 return Ok(());
             }
@@ -481,7 +538,9 @@ impl Subscriptions {
             } else {
                 fresh.reminder_stage = reached;
             }
-            self.store().save_subscription(connection, &mut fresh, now).await?;
+            self.store()
+                .save_subscription(connection, &mut fresh, now)
+                .await?;
             let mut data = detail.clone();
             data["stage"] = json!(reached);
             self.emit(

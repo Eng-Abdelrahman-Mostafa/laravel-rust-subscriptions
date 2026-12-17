@@ -60,7 +60,9 @@ pub enum SubscriptionError {
         reason: String,
     },
     /// Consuming would go over a hard limit.
-    #[error("feature `{feature}` quota exceeded (limit {limit}, used {used}, requested {requested})")]
+    #[error(
+        "feature `{feature}` quota exceeded (limit {limit}, used {used}, requested {requested})"
+    )]
     QuotaExceeded {
         /// The feature key.
         feature: String,

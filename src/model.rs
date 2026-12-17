@@ -903,7 +903,10 @@ mod tests {
             );
         }
         assert!(Status::parse("nope").is_err());
-        assert_eq!("allow_and_bill".parse::<Overage>().unwrap(), Overage::AllowAndBill);
+        assert_eq!(
+            "allow_and_bill".parse::<Overage>().unwrap(),
+            Overage::AllowAndBill
+        );
         assert_eq!(Display::LockedTeaser.to_string(), "locked_teaser");
     }
 
@@ -951,11 +954,18 @@ mod tests {
             }
         );
         assert!(
-            serde_json::from_value::<PlanAction>(serde_json::json!({"type": "custom", "class": "App\\X"}))
-                .is_err()
+            serde_json::from_value::<PlanAction>(
+                serde_json::json!({"type": "custom", "class": "App\\X"})
+            )
+            .is_err()
         );
         let requirement: Requirement =
             serde_json::from_value(serde_json::json!({"type": "plans", "plans": ["pro"]})).unwrap();
-        assert_eq!(requirement, Requirement::Plans { plans: vec!["pro".into()] });
+        assert_eq!(
+            requirement,
+            Requirement::Plans {
+                plans: vec!["pro".into()]
+            }
+        );
     }
 }

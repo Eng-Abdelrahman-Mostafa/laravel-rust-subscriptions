@@ -62,7 +62,10 @@ impl SubscriptionsServiceProvider {
 
     /// Register the gateway, meters, conditions and audience resolver.
     #[must_use]
-    pub fn configure(mut self, configure: impl Fn(SubscriptionsBuilder) -> SubscriptionsBuilder + Send + Sync + 'static) -> Self {
+    pub fn configure(
+        mut self,
+        configure: impl Fn(SubscriptionsBuilder) -> SubscriptionsBuilder + Send + Sync + 'static,
+    ) -> Self {
         self.configure = Arc::new(configure);
         self
     }

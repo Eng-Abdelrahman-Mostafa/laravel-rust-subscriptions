@@ -49,12 +49,18 @@ fn psql(database: &str, sql: &str) -> bool {
 /// Whether PostgreSQL can be used (prints why not; panics in strict mode).
 pub fn postgres_available() -> bool {
     if env("SUBSCRIPTIONS_TEST_SKIP_POSTGRES").is_some() {
-        assert!(!strict(), "SUBSCRIPTIONS_TEST_STRICT is set, but PostgreSQL is skipped");
+        assert!(
+            !strict(),
+            "SUBSCRIPTIONS_TEST_STRICT is set, but PostgreSQL is skipped"
+        );
         return false;
     }
     let ok = psql("postgres", "SELECT 1");
     if !ok {
-        assert!(!strict(), "SUBSCRIPTIONS_TEST_STRICT is set, but PostgreSQL isn't reachable");
+        assert!(
+            !strict(),
+            "SUBSCRIPTIONS_TEST_STRICT is set, but PostgreSQL isn't reachable"
+        );
         eprintln!("PostgreSQL isn't reachable; skipping the PostgreSQL run");
     }
     ok
@@ -85,10 +91,16 @@ pub fn app(backend: Backend, label: &str, config: SubscriptionsConfig) -> (Appli
         Backend::Sqlite => {
             let dir = std::env::temp_dir().join(format!("lrs_sqlite_{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
-            ("sqlite", format!("sqlite://{}/{database}.sqlite?mode=rwc", dir.display()))
+            (
+                "sqlite",
+                format!("sqlite://{}/{database}.sqlite?mode=rwc", dir.display()),
+            )
         }
         Backend::Postgres => {
-            assert!(psql("postgres", &format!("CREATE DATABASE {database}")), "creating {database} failed");
+            assert!(
+                psql("postgres", &format!("CREATE DATABASE {database}")),
+                "creating {database} failed"
+            );
             ("pgsql", format!("{}/{database}", server_url()))
         }
     };
@@ -116,7 +128,10 @@ pub fn drop_database(backend: Backend, database: &str) {
             let _ = std::fs::remove_file(dir.join(format!("{database}.sqlite")));
         }
         Backend::Postgres => {
-            let _ = psql("postgres", &format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"));
+            let _ = psql(
+                "postgres",
+                &format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"),
+            );
         }
     }
 }
@@ -139,8 +154,13 @@ where
 }
 
 /// Run `test` on one backend.
-pub async fn run_on<B, F>(backend: Backend, label: &str, config: SubscriptionsConfig, build: B, test: &F)
-where
+pub async fn run_on<B, F>(
+    backend: Backend,
+    label: &str,
+    config: SubscriptionsConfig,
+    build: B,
+    test: &F,
+) where
     B: Fn(SubscriptionsBuilder) -> SubscriptionsBuilder,
     F: AsyncFn(&Application, Subscriptions),
 {
@@ -150,7 +170,9 @@ where
     app.freeze_second();
     let outcome = std::panic::AssertUnwindSafe(app.scope(async || {
         let connection = laravel::db::default_connection().unwrap();
-        subscriptions::migrations::run(connection.clone()).await.unwrap();
+        subscriptions::migrations::run(connection.clone())
+            .await
+            .unwrap();
         let service = build(Subscriptions::builder(config)).build();
         test(&app, service).await;
         connection.close().await;

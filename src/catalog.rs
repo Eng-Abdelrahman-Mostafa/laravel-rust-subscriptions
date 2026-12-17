@@ -394,7 +394,13 @@ impl Price {
     /// A price that renews every `count` `unit`s.
     #[must_use]
     pub fn recurring(amount: i64, currency: &str, unit: IntervalUnit, count: u32) -> Self {
-        Self::base(amount, currency, unit, count, unit != IntervalUnit::Lifetime)
+        Self::base(
+            amount,
+            currency,
+            unit,
+            count,
+            unit != IntervalUnit::Lifetime,
+        )
     }
 
     /// A one-time price giving `count` `unit`s of access.
@@ -502,7 +508,11 @@ impl PlanFeature {
 impl GatedItem {
     /// A gated item.
     #[must_use]
-    pub fn new(item_type: impl Into<String>, item_id: impl ToString, requirement: Requirement) -> Self {
+    pub fn new(
+        item_type: impl Into<String>,
+        item_id: impl ToString,
+        requirement: Requirement,
+    ) -> Self {
         Self {
             id: 0,
             item_type: item_type.into(),
@@ -562,7 +572,9 @@ impl Requirement {
     /// Any entitled subscription in `slot`.
     #[must_use]
     pub fn slot(slot: impl Into<String>) -> Self {
-        Self::AnySubscription { slot: Some(slot.into()) }
+        Self::AnySubscription {
+            slot: Some(slot.into()),
+        }
     }
 
     /// An entitled subscription to one of these plan families.
@@ -576,7 +588,9 @@ impl Requirement {
     /// The feature is entitled.
     #[must_use]
     pub fn feature(key: impl Into<String>) -> Self {
-        Self::Feature { feature: key.into() }
+        Self::Feature {
+            feature: key.into(),
+        }
     }
 }
 
@@ -649,7 +663,10 @@ impl Subscriptions {
     pub async fn define_feature(&self, feature: Feature) -> Result<Feature> {
         check_key(&feature.key)?;
         if feature.thresholds.iter().any(|t| *t == 0 || *t > 200) {
-            return Err(SubscriptionError::Invalid("thresholds are percentages from 1 to 200".into()).into());
+            return Err(SubscriptionError::Invalid(
+                "thresholds are percentages from 1 to 200".into(),
+            )
+            .into());
         }
         self.write(async |connection, outbox| {
             let store = self.store();
@@ -755,7 +772,9 @@ impl Subscriptions {
                 settings.plan_id = plan.id;
                 store.set_plan_feature(connection, &settings, now).await?;
             }
-            store.mark_superseded(connection, &latest.family, plan.id, now).await?;
+            store
+                .mark_superseded(connection, &latest.family, plan.id, now)
+                .await?;
             outbox.catalog = true;
             Ok(plan)
         })
@@ -769,10 +788,16 @@ impl Subscriptions {
     /// Fails when the plan doesn't exist or the amount is negative.
     pub async fn add_price(&self, plan_key: &str, price: Price) -> Result<Price> {
         if price.amount < 0 {
-            return Err(SubscriptionError::Invalid("a price amount can't be negative".into()).into());
+            return Err(
+                SubscriptionError::Invalid("a price amount can't be negative".into()).into(),
+            );
         }
         if price.currency.len() != 3 || !price.currency.chars().all(|c| c.is_ascii_alphabetic()) {
-            return Err(SubscriptionError::Invalid(format!("`{}` is not a currency code", price.currency)).into());
+            return Err(SubscriptionError::Invalid(format!(
+                "`{}` is not a currency code",
+                price.currency
+            ))
+            .into());
         }
         #[cfg(feature = "money")]
         crate::integrations::money::validate_currency(&price.currency)?;
@@ -798,7 +823,12 @@ impl Subscriptions {
     /// Fails when the price doesn't exist.
     pub async fn set_price_active(&self, price_id: i64, active: bool) -> Result<()> {
         self.write(async |connection, outbox| {
-            if self.store().set_price_active(connection, price_id, active, Self::now()).await? == 0 {
+            if self
+                .store()
+                .set_price_active(connection, price_id, active, Self::now())
+                .await?
+                == 0
+            {
                 return Err(SubscriptionError::PriceNotFound(price_id.to_string()).into());
             }
             outbox.catalog = true;
@@ -812,7 +842,12 @@ impl Subscriptions {
     /// # Errors
     ///
     /// Fails when the plan or feature doesn't exist.
-    pub async fn set_plan_feature(&self, plan_key: &str, feature_key: &str, settings: PlanFeature) -> Result<()> {
+    pub async fn set_plan_feature(
+        &self,
+        plan_key: &str,
+        feature_key: &str,
+        settings: PlanFeature,
+    ) -> Result<()> {
         self.write(async |connection, outbox| {
             let store = self.store();
             let plan = store
@@ -828,7 +863,9 @@ impl Subscriptions {
             let mut settings = settings;
             settings.plan_id = plan.id;
             settings.feature_id = feature.id;
-            store.set_plan_feature(connection, &settings, Self::now()).await?;
+            store
+                .set_plan_feature(connection, &settings, Self::now())
+                .await?;
             outbox.catalog = true;
             Ok(())
         })
@@ -851,7 +888,9 @@ impl Subscriptions {
             .ok_or_else(|| SubscriptionError::FeatureNotFound(feature_key.to_owned()))?
             .id;
         self.write(async |connection, outbox| {
-            self.store().remove_plan_feature(connection, plan, feature).await?;
+            self.store()
+                .remove_plan_feature(connection, plan, feature)
+                .await?;
             outbox.catalog = true;
             Ok(())
         })
@@ -889,11 +928,17 @@ impl Subscriptions {
             .map(|s| s.plan_id)
             .chain(rows.addons.iter().map(|a| a.plan_id))
             .collect();
-        let kind = if addons { PlanKind::Addon } else { PlanKind::Plan };
+        let kind = if addons {
+            PlanKind::Addon
+        } else {
+            PlanKind::Plan
+        };
         let mut plans: Vec<&Plan> = catalog
             .plans
             .iter()
-            .filter(|plan| plan.kind == kind && Self::offered(plan, subscriber, &audiences, &held, kind, true))
+            .filter(|plan| {
+                plan.kind == kind && Self::offered(plan, subscriber, &audiences, &held, kind, true)
+            })
             .collect();
         plans.sort_by_key(|plan| (plan.sort_order, plan.id));
         Ok(plans
@@ -902,7 +947,13 @@ impl Subscriptions {
             .collect())
     }
 
-    pub(crate) fn offer(&self, catalog: &Catalog, plan: &Plan, held: &[i64], used_scopes: &[String]) -> PlanOffer {
+    pub(crate) fn offer(
+        &self,
+        catalog: &Catalog,
+        plan: &Plan,
+        held: &[i64],
+        used_scopes: &[String],
+    ) -> PlanOffer {
         let facts = catalog.plan_facts(plan);
         let mut features: Vec<OfferFeature> = catalog
             .features
@@ -919,8 +970,13 @@ impl Subscriptions {
                     kind: feature.kind,
                     unit: feature.unit.clone(),
                     included,
-                    limit: if included && feature.kind != FeatureKind::Boolean { limit } else { None },
-                    unlimited: included && (feature.kind == FeatureKind::Boolean || limit.is_none()),
+                    limit: if included && feature.kind != FeatureKind::Boolean {
+                        limit
+                    } else {
+                        None
+                    },
+                    unlimited: included
+                        && (feature.kind == FeatureKind::Boolean || limit.is_none()),
                 }
             })
             .collect();

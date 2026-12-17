@@ -99,7 +99,9 @@ impl Subscriptions {
     /// Fails on a database error.
     pub async fn gate(&self, item: GatedItem) -> Result<GatedItem> {
         self.write(async |connection, outbox| {
-            self.store().upsert_gated_item(connection, &item, Self::now()).await?;
+            self.store()
+                .upsert_gated_item(connection, &item, Self::now())
+                .await?;
             outbox.catalog = true;
             self.store()
                 .gated_item(connection, &item.item_type, &item.item_id)
@@ -116,7 +118,9 @@ impl Subscriptions {
     /// Fails on a database error.
     pub async fn ungate(&self, item_type: &str, item_id: &str) -> Result<()> {
         self.write(async |connection, outbox| {
-            self.store().remove_gated_item(connection, item_type, item_id).await?;
+            self.store()
+                .remove_gated_item(connection, item_type, item_id)
+                .await?;
             outbox.catalog = true;
             Ok(())
         })
@@ -130,7 +134,9 @@ impl Subscriptions {
     /// Fails on a database error.
     pub async fn gated_item(&self, item_type: &str, item_id: &str) -> Result<Option<GatedItem>> {
         let connection = self.connection().await?;
-        self.store().gated_item(&connection, item_type, item_id).await
+        self.store()
+            .gated_item(&connection, item_type, item_id)
+            .await
     }
 
     /// Open an item for one subscriber (until `ends_at`, or forever), whatever its gate says.
@@ -146,7 +152,15 @@ impl Subscriptions {
         ends_at: Option<Timestamp>,
         reason: Option<&str>,
     ) -> Result<ItemOverride> {
-        self.item_override(subscriber, item_type, item_id, ItemEffect::Grant, ends_at, reason).await
+        self.item_override(
+            subscriber,
+            item_type,
+            item_id,
+            ItemEffect::Grant,
+            ends_at,
+            reason,
+        )
+        .await
     }
 
     /// Lock an item for one subscriber (until `ends_at`, or until cleared), whatever its plan
@@ -163,7 +177,15 @@ impl Subscriptions {
         ends_at: Option<Timestamp>,
         reason: Option<&str>,
     ) -> Result<ItemOverride> {
-        self.item_override(subscriber, item_type, item_id, ItemEffect::Deny, ends_at, reason).await
+        self.item_override(
+            subscriber,
+            item_type,
+            item_id,
+            ItemEffect::Deny,
+            ends_at,
+            reason,
+        )
+        .await
     }
 
     async fn item_override(
@@ -208,9 +230,17 @@ impl Subscriptions {
     /// # Errors
     ///
     /// Fails on a database error.
-    pub async fn clear_item_overrides(&self, subscriber: &Subscriber, item_type: &str, item_id: &str) -> Result<u64> {
+    pub async fn clear_item_overrides(
+        &self,
+        subscriber: &Subscriber,
+        item_type: &str,
+        item_id: &str,
+    ) -> Result<u64> {
         self.write(async |connection, outbox| {
-            let removed = self.store().delete_item_overrides(connection, subscriber, item_type, item_id).await?;
+            let removed = self
+                .store()
+                .delete_item_overrides(connection, subscriber, item_type, item_id)
+                .await?;
             if removed > 0 {
                 self.emit(
                     connection,
@@ -239,7 +269,12 @@ impl Subscriptions {
     /// # Errors
     ///
     /// Fails when the database can't be read; callers deny on error.
-    pub async fn access(&self, subscriber: &Subscriber, item_type: &str, item_id: &str) -> Result<Access> {
+    pub async fn access(
+        &self,
+        subscriber: &Subscriber,
+        item_type: &str,
+        item_id: &str,
+    ) -> Result<Access> {
         let connection = self.connection().await?;
         let now = Self::now();
         let overrides: Vec<ItemOverride> = self
@@ -257,7 +292,11 @@ impl Subscriptions {
             access.expires_at = grant.ends_at;
             return Ok(access);
         }
-        let Some(item) = self.store().gated_item(&connection, item_type, item_id).await? else {
+        let Some(item) = self
+            .store()
+            .gated_item(&connection, item_type, item_id)
+            .await?
+        else {
             return Ok(Access::new(AccessAction::Access, None));
         };
         if let Some(unlock) = item.unlock_at
@@ -269,7 +308,9 @@ impl Subscriptions {
             return Ok(access);
         }
         if item.requirement == Requirement::Free {
-            return self.conditions(subscriber, &item, Access::new(AccessAction::Access, None)).await;
+            return self
+                .conditions(subscriber, &item, Access::new(AccessAction::Access, None))
+                .await;
         }
 
         let (catalog, rows, facts) = self.facts_for(subscriber).await?;
@@ -285,9 +326,9 @@ impl Subscriptions {
                 .subscriptions
                 .iter()
                 .filter(|s| {
-                    catalog
-                        .plan_by_id(s.plan_id)
-                        .is_some_and(|plan| plans.iter().any(|p| *p == plan.family || *p == plan.key))
+                    catalog.plan_by_id(s.plan_id).is_some_and(|plan| {
+                        plans.iter().any(|p| *p == plan.family || *p == plan.key)
+                    })
                 })
                 .collect(),
             Requirement::Feature { feature } => {
@@ -295,7 +336,15 @@ impl Subscriptions {
                     Resolution::Granted(grant) => match grant.subscription_id {
                         Some(id) => rows.subscriptions.iter().filter(|s| s.id == id).collect(),
                         // Granted by an override or a trial: no subscription schedule applies.
-                        None => return self.conditions(subscriber, &item, Access::new(AccessAction::Access, None)).await,
+                        None => {
+                            return self
+                                .conditions(
+                                    subscriber,
+                                    &item,
+                                    Access::new(AccessAction::Access, None),
+                                )
+                                .await;
+                        }
                     },
                     Resolution::Denied(_) => {
                         // A current subscription that would grant it when entitled → renew.
@@ -330,7 +379,10 @@ impl Subscriptions {
                 best = Some(access);
                 break;
             }
-            if best.as_ref().is_none_or(|b| access.action.rank() > b.action.rank()) {
+            if best
+                .as_ref()
+                .is_none_or(|b| access.action.rank() > b.action.rank())
+            {
                 best = Some(access);
             }
         }
@@ -344,15 +396,25 @@ impl Subscriptions {
         access.preview = item.free_preview;
         if !access.allowed {
             access.required_plans = required_plans;
-            if matches!(access.action, AccessAction::Enroll | AccessAction::Preview | AccessAction::Renew) {
-                access.upsell = self.item_upsell(&catalog, subscriber, &access.required_plans, &facts).await;
+            if matches!(
+                access.action,
+                AccessAction::Enroll | AccessAction::Preview | AccessAction::Renew
+            ) {
+                access.upsell = self
+                    .item_upsell(&catalog, subscriber, &access.required_plans, &facts)
+                    .await;
             }
         }
         Ok(access)
     }
 
     /// The access one subscription gives to an item: entitlement, drip, access length.
-    fn with_subscription(&self, item: &GatedItem, subscription: &Subscription, now: Timestamp) -> Result<Access> {
+    fn with_subscription(
+        &self,
+        item: &GatedItem,
+        subscription: &Subscription,
+        now: Timestamp,
+    ) -> Result<Access> {
         let state = Self::state(subscription);
         let mut access = if state.entitled {
             Access::new(AccessAction::Access, None)
@@ -375,7 +437,11 @@ impl Subscriptions {
         let mut expires = state.period_end;
         if let Some(days) = item.access_days {
             // Counted from the current period's start, so a renewal extends it (I12).
-            let start = if state.on_trial { subscription.started_at } else { subscription.period_start };
+            let start = if state.on_trial {
+                subscription.started_at
+            } else {
+                subscription.period_start
+            };
             let until = add_days(start, days)?;
             expires = Some(expires.map_or(until, |end| end.min(until)));
             if now >= until {
@@ -391,7 +457,12 @@ impl Subscriptions {
 
     /// Apply the item's named conditions to an allowed access (fail closed: an unregistered or
     /// failing condition locks it).
-    async fn conditions(&self, subscriber: &Subscriber, item: &GatedItem, access: Access) -> Result<Access> {
+    async fn conditions(
+        &self,
+        subscriber: &Subscriber,
+        item: &GatedItem,
+        access: Access,
+    ) -> Result<Access> {
         for name in &item.conditions {
             let outcome = match self.condition(name) {
                 Some(condition) => condition.check(subscriber, item).await.unwrap_or_else(|error| {
@@ -422,12 +493,16 @@ impl Subscriptions {
             .plans
             .iter()
             .filter(|plan| {
-                families.iter().any(|f| *f == plan.family)
+                families.contains(&plan.family)
                     && Self::offered(plan, subscriber, &audiences, &[], PlanKind::Plan, true)
             })
-            .filter_map(|plan| {
-                let price = catalog.prices_of(plan.id).into_iter().filter(|p| p.active).min_by_key(|p| p.amount);
-                Some((plan, price))
+            .map(|plan| {
+                let price = catalog
+                    .prices_of(plan.id)
+                    .into_iter()
+                    .filter(|p| p.active)
+                    .min_by_key(|p| p.amount);
+                (plan, price)
             })
             .min_by_key(|(plan, price)| (price.map_or(i64::MAX, |p| p.amount), plan.sort_order))
             .map(|(plan, price)| {
@@ -439,7 +514,10 @@ impl Subscriptions {
                     amount: price.map(|p| p.amount),
                     currency: price.map(|p| p.currency.clone()),
                     trial_available: trial_days.is_some()
-                        && !facts.used_trial_scopes.iter().any(|scope| scope == plan.trial_scope()),
+                        && !facts
+                            .used_trial_scopes
+                            .iter()
+                            .any(|scope| scope == plan.trial_scope()),
                     trial_days,
                 }
             })
@@ -458,7 +536,11 @@ fn required_families(catalog: &Catalog, requirement: &Requirement) -> Vec<String
             .collect(),
         Requirement::Plans { plans } => plans
             .iter()
-            .map(|p| catalog.plan(p).map_or_else(|| p.clone(), |plan| plan.family.clone()))
+            .map(|p| {
+                catalog
+                    .plan(p)
+                    .map_or_else(|| p.clone(), |plan| plan.family.clone())
+            })
             .collect(),
         Requirement::Feature { feature } => match catalog.feature(feature) {
             Some(f) => catalog
@@ -467,7 +549,10 @@ fn required_families(catalog: &Catalog, requirement: &Requirement) -> Vec<String
                 .filter(|p| p.is_latest && p.is_active)
                 .filter(|p| {
                     f.every_plan && p.kind == PlanKind::Plan
-                        || catalog.plan_facts(p).feature(f.id).is_some_and(|s| s.enabled && s.limit != Some(0))
+                        || catalog
+                            .plan_facts(p)
+                            .feature(f.id)
+                            .is_some_and(|s| s.enabled && s.limit != Some(0))
                 })
                 .map(|p| p.family.clone())
                 .collect(),

@@ -177,7 +177,6 @@ macro_rules! setup_methods {
 }
 
 /// A JSON denial in the package envelope.
-#[must_use]
 pub fn denial(status: u16, code: &str, message: &str, data: Json_) -> Response {
     let mut data = match data {
         Json_::Object(map) => Json_::Object(map),
@@ -190,11 +189,18 @@ pub fn denial(status: u16, code: &str, message: &str, data: Json_) -> Response {
 }
 
 /// The denial response for a denied decision.
-#[must_use]
-pub fn decision_denial(service: &Subscriptions, decision: &Decision, lifecycle: Option<&Derived>) -> Response {
+pub fn decision_denial(
+    service: &Subscriptions,
+    decision: &Decision,
+    lifecycle: Option<&Derived>,
+) -> Response {
     let http = &service.config().http;
     let (status, code, message) = match decision.reason {
-        Some(Reason::QuotaExceeded) => (http.quota_exceeded, codes::QUOTA_EXCEEDED, "The limit of this feature is used up."),
+        Some(Reason::QuotaExceeded) => (
+            http.quota_exceeded,
+            codes::QUOTA_EXCEEDED,
+            "The limit of this feature is used up.",
+        ),
         Some(Reason::NoSubscription) => (
             http.subscription_required,
             codes::SUBSCRIPTION_REQUIRED,
@@ -205,7 +211,11 @@ pub fn decision_denial(service: &Subscriptions, decision: &Decision, lifecycle: 
             codes::SUBSCRIPTION_INACTIVE,
             "The subscription is not active.",
         ),
-        _ => (http.feature_locked, codes::FEATURE_LOCKED, "This feature is not included in the plan."),
+        _ => (
+            http.feature_locked,
+            codes::FEATURE_LOCKED,
+            "This feature is not included in the plan.",
+        ),
     };
     denial(
         status,
@@ -234,7 +244,12 @@ pub fn error_response(service: &Subscriptions, error: &laravel::Error) -> Option
     let error = crate::error::as_subscription_error(error)?;
     let http = &service.config().http;
     let response = match error {
-        SubscriptionError::QuotaExceeded { feature, limit, used, requested } => denial(
+        SubscriptionError::QuotaExceeded {
+            feature,
+            limit,
+            used,
+            requested,
+        } => denial(
             http.quota_exceeded,
             codes::QUOTA_EXCEEDED,
             &error.to_string(),
@@ -243,10 +258,17 @@ pub fn error_response(service: &Subscriptions, error: &laravel::Error) -> Option
         SubscriptionError::NotEntitled { feature, reason } => {
             let (status, code) = match reason.as_str() {
                 "no_subscription" => (http.subscription_required, codes::SUBSCRIPTION_REQUIRED),
-                "subscription_inactive" => (http.subscription_inactive, codes::SUBSCRIPTION_INACTIVE),
+                "subscription_inactive" => {
+                    (http.subscription_inactive, codes::SUBSCRIPTION_INACTIVE)
+                }
                 _ => (http.feature_locked, codes::FEATURE_LOCKED),
             };
-            denial(status, code, &error.to_string(), json!({"reason": reason, "feature": feature}))
+            denial(
+                status,
+                code,
+                &error.to_string(),
+                json!({"reason": reason, "feature": feature}),
+            )
         }
         other => {
             let status = match other {
@@ -323,7 +345,9 @@ impl RequireFeature {
         let Some(subscriber) = self.setup.subscriber(&request).await? else {
             return Ok(unknown_subscriber(&service));
         };
-        let decision = service.check_amount(&subscriber, &self.feature, self.amount).await?;
+        let decision = service
+            .check_amount(&subscriber, &self.feature, self.amount)
+            .await?;
         if !decision.allowed {
             let lifecycle = default_lifecycle(&service, &subscriber).await;
             return Ok(decision_denial(&service, &decision, lifecycle.as_ref()));
@@ -335,7 +359,11 @@ impl RequireFeature {
 }
 
 impl Middleware for RequireFeature {
-    fn handle(&self, request: Request, next: Next) -> impl Future<Output = Result<Response>> + Send {
+    fn handle(
+        &self,
+        request: Request,
+        next: Next,
+    ) -> impl Future<Output = Result<Response>> + Send {
         let this = self.clone();
         async move { this.run(request, next).await }
     }
@@ -405,7 +433,9 @@ impl ConsumeFeature {
         if let Some(from) = self.release_from
             && response.status().as_u16() >= from
             && key.is_none()
-            && let Err(error) = service.release(&subscriber, &self.feature, self.amount).await
+            && let Err(error) = service
+                .release(&subscriber, &self.feature, self.amount)
+                .await
         {
             laravel::report(error);
         }
@@ -414,7 +444,11 @@ impl ConsumeFeature {
 }
 
 impl Middleware for ConsumeFeature {
-    fn handle(&self, request: Request, next: Next) -> impl Future<Output = Result<Response>> + Send {
+    fn handle(
+        &self,
+        request: Request,
+        next: Next,
+    ) -> impl Future<Output = Result<Response>> + Send {
         let this = self.clone();
         async move { this.run(request, next).await }
     }
@@ -474,8 +508,18 @@ impl RequireSubscription {
         let views = service.subscriptions_of(&subscriber).await?;
         let matching: Vec<_> = views
             .into_iter()
-            .filter(|v| self.slot.as_ref().is_none_or(|slot| v.subscription.slot == *slot))
-            .filter(|v| self.plans.is_empty() || self.plans.iter().any(|p| *p == v.plan.family || *p == v.plan.key))
+            .filter(|v| {
+                self.slot
+                    .as_ref()
+                    .is_none_or(|slot| v.subscription.slot == *slot)
+            })
+            .filter(|v| {
+                self.plans.is_empty()
+                    || self
+                        .plans
+                        .iter()
+                        .any(|p| *p == v.plan.family || *p == v.plan.key)
+            })
             .collect();
         let http = &service.config().http;
         if let Some(view) = matching.iter().find(|v| v.state.entitled) {
@@ -501,7 +545,11 @@ impl RequireSubscription {
 }
 
 impl Middleware for RequireSubscription {
-    fn handle(&self, request: Request, next: Next) -> impl Future<Output = Result<Response>> + Send {
+    fn handle(
+        &self,
+        request: Request,
+        next: Next,
+    ) -> impl Future<Output = Result<Response>> + Send {
         let this = self.clone();
         async move { this.run(request, next).await }
     }
@@ -525,7 +573,11 @@ impl ResolveSubscriber {
 }
 
 impl Middleware for ResolveSubscriber {
-    fn handle(&self, mut request: Request, next: Next) -> impl Future<Output = Result<Response>> + Send {
+    fn handle(
+        &self,
+        mut request: Request,
+        next: Next,
+    ) -> impl Future<Output = Result<Response>> + Send {
         let this = self.clone();
         async move {
             if let Some(subscriber) = this.setup.subscriber(&request).await? {

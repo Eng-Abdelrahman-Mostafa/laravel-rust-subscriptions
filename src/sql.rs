@@ -82,7 +82,10 @@ impl Statement {
     }
 
     /// Append `(?, ?, ?)` for `values`.
-    pub(crate) fn bind_list(&mut self, values: impl IntoIterator<Item = Value<'static>>) -> &mut Self {
+    pub(crate) fn bind_list(
+        &mut self,
+        values: impl IntoIterator<Item = Value<'static>>,
+    ) -> &mut Self {
         self.push("(");
         for (index, value) in values.into_iter().enumerate() {
             if index > 0 {
@@ -190,10 +193,16 @@ mod tests {
     #[test]
     fn placeholders_follow_the_driver() {
         let mut pg = Statement::new(Driver::Postgres);
-        pg.push("a = ").bind(1_i64).push(" AND b IN ").bind_list([int(Some(2)), int(Some(3))]);
+        pg.push("a = ")
+            .bind(1_i64)
+            .push(" AND b IN ")
+            .bind_list([int(Some(2)), int(Some(3))]);
         assert_eq!(pg.sql, "a = $1 AND b IN ($2, $3)");
         let mut lite = Statement::new(Driver::Sqlite);
-        lite.push("a = ").bind(1_i64).push(", b = ").bind("x".to_owned());
+        lite.push("a = ")
+            .bind(1_i64)
+            .push(", b = ")
+            .bind("x".to_owned());
         assert_eq!(lite.sql, "a = ?, b = ?");
         assert_eq!(lite.bindings.len(), 2);
         assert_eq!(lite.driver(), Driver::Sqlite);

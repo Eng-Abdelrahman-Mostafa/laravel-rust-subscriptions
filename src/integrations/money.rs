@@ -5,15 +5,16 @@
 //! are refused unless their currency is registered with the money package (custom currencies
 //! included), and a price can be shown in another currency through a `money::Converter`.
 
-use money::fx::Conversion;
 use money::format::Locale;
+use money::fx::Conversion;
 use money::{Converter, Currency, Money};
 
 use crate::error::{Result, SubscriptionError};
 use crate::model::{Invoice, InvoiceLine, Price};
 
 fn currency(code: &str) -> Result<Currency> {
-    Currency::of(code).map_err(|error| SubscriptionError::Invalid(format!("currency `{code}`: {error}")).into())
+    Currency::of(code)
+        .map_err(|error| SubscriptionError::Invalid(format!("currency `{code}`: {error}")).into())
 }
 
 /// Whether `code` is a currency the money package knows.
@@ -42,7 +43,9 @@ impl Price {
     /// Fails when the currency isn't registered with the money package.
     pub fn compare_at_money(&self) -> Result<Option<Money>> {
         let currency = currency(&self.currency)?;
-        Ok(self.compare_at.map(|amount| Money::from_minor(amount, currency)))
+        Ok(self
+            .compare_at
+            .map(|amount| Money::from_minor(amount, currency)))
     }
 
     /// The price converted into `to` with `converter` (for showing an approximate local price;
@@ -136,6 +139,8 @@ impl Invoice {
         let subtotal = Money::sum(&positive, currency)?;
         let discount = Money::sum(&negative, currency)?;
         let total = subtotal.saturating_sub_to_zero(&discount)?;
-        Ok(subtotal == self.subtotal_money()? && discount == self.discount_money()? && total == self.total_money()?)
+        Ok(subtotal == self.subtotal_money()?
+            && discount == self.discount_money()?
+            && total == self.total_money()?)
     }
 }

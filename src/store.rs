@@ -16,9 +16,9 @@ use crate::config::{Realm, SubscriptionsConfig};
 use crate::error::{Result, SubscriptionError};
 use crate::model::{
     AuditEntry, Category, Display, Feature, FeatureKind, FeatureOverride, FeatureTrial, GatedItem,
-    IntervalUnit, Invoice, InvoiceLine, InvoiceStatus, ItemEffect, ItemOverride, LineKind,
-    OverrideMode, Overage, Payment, Plan, PlanFeature, PlanKind, Price, ResetPeriod, Status,
-    Subscription, SubscriptionAddon, TrialEndBehavior,
+    IntervalUnit, Invoice, InvoiceLine, InvoiceStatus, ItemEffect, ItemOverride, LineKind, Overage,
+    OverrideMode, Payment, Plan, PlanFeature, PlanKind, Price, ResetPeriod, Status, Subscription,
+    SubscriptionAddon, TrialEndBehavior,
 };
 use crate::sql::{
     Statement, boolean, get_bool, get_json, get_json_as, get_ts, get_ts_req, int, json_value,
@@ -124,10 +124,14 @@ impl Store {
             statement.push(if index == 0 { " WHERE " } else { " AND " });
             match condition {
                 Cond::Eq(column, value) => {
-                    statement.push(&format!("{} = ", quote(driver, column)?)).bind(value);
+                    statement
+                        .push(&format!("{} = ", quote(driver, column)?))
+                        .bind(value);
                 }
                 Cond::Le(column, value) => {
-                    statement.push(&format!("{} <= ", quote(driver, column)?)).bind(value);
+                    statement
+                        .push(&format!("{} <= ", quote(driver, column)?))
+                        .bind(value);
                 }
                 Cond::IsNull(column) => {
                     statement.push(&format!("{} IS NULL", quote(driver, column)?));
@@ -139,7 +143,9 @@ impl Store {
                     if values.is_empty() {
                         statement.push("1 = 0");
                     } else {
-                        statement.push(&format!("{} IN ", quote(driver, column)?)).bind_list(values);
+                        statement
+                            .push(&format!("{} IN ", quote(driver, column)?))
+                            .bind_list(values);
                     }
                 }
             }
@@ -175,8 +181,17 @@ impl Store {
         self.run_select(connection, statement).await
     }
 
-    async fn select_one(&self, connection: &Connection, table: &str, conditions: Vec<Cond>) -> Result<Option<Row>> {
-        Ok(self.select(connection, table, conditions, "id").await?.into_iter().next())
+    async fn select_one(
+        &self,
+        connection: &Connection,
+        table: &str,
+        conditions: Vec<Cond>,
+    ) -> Result<Option<Row>> {
+        Ok(self
+            .select(connection, table, conditions, "id")
+            .await?
+            .into_iter()
+            .next())
     }
 
     /// `INSERT INTO table (…) VALUES (…)`, returning the new id.
@@ -257,14 +272,21 @@ impl Store {
             if index > 0 {
                 statement.push(", ");
             }
-            statement.push(&format!("{} = ", quote(driver, column)?)).bind(value);
+            statement
+                .push(&format!("{} = ", quote(driver, column)?))
+                .bind(value);
         }
         Self::push_where(&mut statement, conditions)?;
         self.run_update(connection, statement).await
     }
 
     /// `DELETE FROM table WHERE …`.
-    pub(crate) async fn delete(&self, connection: &Connection, table: &str, conditions: Vec<Cond>) -> Result<u64> {
+    pub(crate) async fn delete(
+        &self,
+        connection: &Connection,
+        table: &str,
+        conditions: Vec<Cond>,
+    ) -> Result<u64> {
         let driver = connection.driver();
         let mut statement = Statement::new(driver);
         statement.push(&format!("DELETE FROM {}", self.table(driver, table)?));
@@ -281,14 +303,22 @@ impl Store {
 
     // ----- catalog -------------------------------------------------------------------------
 
-    pub(crate) async fn insert_category(&self, connection: &Connection, category: &Category, now: Timestamp) -> Result<i64> {
+    pub(crate) async fn insert_category(
+        &self,
+        connection: &Connection,
+        category: &Category,
+        now: Timestamp,
+    ) -> Result<i64> {
         let driver = connection.driver();
         self.insert(
             connection,
             "plan_categories",
             vec![
                 ("slug", text(Some(&category.slug))),
-                ("name", json_value(driver, &serde_json::to_value(&category.name)?)),
+                (
+                    "name",
+                    json_value(driver, &serde_json::to_value(&category.name)?),
+                ),
                 ("icon", text(category.icon.as_deref())),
                 ("sort_order", Value::Integer(Some(category.sort_order))),
                 ("is_active", boolean(category.is_active)),
@@ -299,13 +329,21 @@ impl Store {
         .await
     }
 
-    pub(crate) async fn update_category(&self, connection: &Connection, category: &Category, now: Timestamp) -> Result<u64> {
+    pub(crate) async fn update_category(
+        &self,
+        connection: &Connection,
+        category: &Category,
+        now: Timestamp,
+    ) -> Result<u64> {
         let driver = connection.driver();
         self.update(
             connection,
             "plan_categories",
             vec![
-                ("name", json_value(driver, &serde_json::to_value(&category.name)?)),
+                (
+                    "name",
+                    json_value(driver, &serde_json::to_value(&category.name)?),
+                ),
                 ("icon", text(category.icon.as_deref())),
                 ("sort_order", Value::Integer(Some(category.sort_order))),
                 ("is_active", boolean(category.is_active)),
@@ -324,15 +362,27 @@ impl Store {
             .collect()
     }
 
-    pub(crate) async fn category_by_slug(&self, connection: &Connection, slug: &str) -> Result<Option<Category>> {
-        self.select_one(connection, "plan_categories", vec![Cond::Eq("slug", text(Some(slug)))])
-            .await?
-            .as_ref()
-            .map(decode_category)
-            .transpose()
+    pub(crate) async fn category_by_slug(
+        &self,
+        connection: &Connection,
+        slug: &str,
+    ) -> Result<Option<Category>> {
+        self.select_one(
+            connection,
+            "plan_categories",
+            vec![Cond::Eq("slug", text(Some(slug)))],
+        )
+        .await?
+        .as_ref()
+        .map(decode_category)
+        .transpose()
     }
 
-    fn plan_columns(driver: Driver, plan: &Plan, now: Timestamp) -> Result<Vec<(&'static str, Value<'static>)>> {
+    fn plan_columns(
+        driver: Driver,
+        plan: &Plan,
+        now: Timestamp,
+    ) -> Result<Vec<(&'static str, Value<'static>)>> {
         Ok(vec![
             ("key", text(Some(&plan.key))),
             ("family", text(Some(&plan.family))),
@@ -340,40 +390,92 @@ impl Store {
             ("is_latest", boolean(plan.is_latest)),
             ("kind", text(Some(plan.kind.as_str()))),
             ("category_id", int(plan.category_id)),
-            ("name", json_value(driver, &serde_json::to_value(&plan.name)?)),
-            ("description", json_value(driver, &serde_json::to_value(&plan.description)?)),
+            (
+                "name",
+                json_value(driver, &serde_json::to_value(&plan.name)?),
+            ),
+            (
+                "description",
+                json_value(driver, &serde_json::to_value(&plan.description)?),
+            ),
             ("is_active", boolean(plan.is_active)),
             ("is_public", boolean(plan.is_public)),
             ("is_featured", boolean(plan.is_featured)),
             ("sort_order", Value::Integer(Some(plan.sort_order))),
-            ("subscriber_types", json_value(driver, &serde_json::to_value(&plan.subscriber_types)?)),
+            (
+                "subscriber_types",
+                json_value(driver, &serde_json::to_value(&plan.subscriber_types)?),
+            ),
             ("all_audiences", boolean(plan.all_audiences)),
-            ("audiences", json_value(driver, &serde_json::to_value(&plan.audiences)?)),
-            ("owner_type", text(plan.owner.as_ref().map(|o| o.kind.as_str()))),
+            (
+                "audiences",
+                json_value(driver, &serde_json::to_value(&plan.audiences)?),
+            ),
+            (
+                "owner_type",
+                text(plan.owner.as_ref().map(|o| o.kind.as_str())),
+            ),
             ("owner_id", text(plan.owner.as_ref().map(|o| o.id.as_str()))),
-            ("trial_days", Value::Integer(plan.trial_days.map(|d| i32::try_from(d).unwrap_or(i32::MAX)))),
+            (
+                "trial_days",
+                Value::Integer(
+                    plan.trial_days
+                        .map(|d| i32::try_from(d).unwrap_or(i32::MAX)),
+                ),
+            ),
             ("trial_scope", text(plan.trial_scope.as_deref())),
-            ("trial_end_behavior", text(Some(plan.trial_end_behavior.as_str()))),
-            ("grace_days", Value::Integer(plan.grace_days.map(|d| i32::try_from(d).unwrap_or(i32::MAX)))),
-            ("actions", json_value(driver, &serde_json::to_value(&plan.actions)?)),
+            (
+                "trial_end_behavior",
+                text(Some(plan.trial_end_behavior.as_str())),
+            ),
+            (
+                "grace_days",
+                Value::Integer(
+                    plan.grace_days
+                        .map(|d| i32::try_from(d).unwrap_or(i32::MAX)),
+                ),
+            ),
+            (
+                "actions",
+                json_value(driver, &serde_json::to_value(&plan.actions)?),
+            ),
             ("metadata", json_value(driver, &plan.metadata)),
             ("updated_at", ts(Some(now))),
         ])
     }
 
-    pub(crate) async fn insert_plan(&self, connection: &Connection, plan: &Plan, now: Timestamp) -> Result<i64> {
+    pub(crate) async fn insert_plan(
+        &self,
+        connection: &Connection,
+        plan: &Plan,
+        now: Timestamp,
+    ) -> Result<i64> {
         let mut columns = Self::plan_columns(connection.driver(), plan, now)?;
         columns.push(("created_at", ts(Some(now))));
         self.insert(connection, "plans", columns).await
     }
 
-    pub(crate) async fn update_plan(&self, connection: &Connection, plan: &Plan, now: Timestamp) -> Result<u64> {
+    pub(crate) async fn update_plan(
+        &self,
+        connection: &Connection,
+        plan: &Plan,
+        now: Timestamp,
+    ) -> Result<u64> {
         let columns = Self::plan_columns(connection.driver(), plan, now)?;
-        self.update(connection, "plans", columns, vec![Cond::Eq("id", int(Some(plan.id)))])
-            .await
+        self.update(
+            connection,
+            "plans",
+            columns,
+            vec![Cond::Eq("id", int(Some(plan.id)))],
+        )
+        .await
     }
 
-    pub(crate) async fn plan_by_key(&self, connection: &Connection, key: &str) -> Result<Option<Plan>> {
+    pub(crate) async fn plan_by_key(
+        &self,
+        connection: &Connection,
+        key: &str,
+    ) -> Result<Option<Plan>> {
         self.select_one(connection, "plans", vec![Cond::Eq("key", text(Some(key)))])
             .await?
             .as_ref()
@@ -381,7 +483,11 @@ impl Store {
             .transpose()
     }
 
-    pub(crate) async fn plan_by_id(&self, connection: &Connection, id: i64) -> Result<Option<Plan>> {
+    pub(crate) async fn plan_by_id(
+        &self,
+        connection: &Connection,
+        id: i64,
+    ) -> Result<Option<Plan>> {
         self.select_one(connection, "plans", vec![Cond::Eq("id", int(Some(id)))])
             .await?
             .as_ref()
@@ -389,21 +495,28 @@ impl Store {
             .transpose()
     }
 
-    pub(crate) async fn latest_plan(&self, connection: &Connection, family: &str) -> Result<Option<Plan>> {
-        Ok(self
-            .select(
-                connection,
-                "plans",
-                vec![Cond::Eq("family", text(Some(family)))],
-                "version desc",
-            )
-            .await?
-            .first()
-            .map(decode_plan)
-            .transpose()?)
+    pub(crate) async fn latest_plan(
+        &self,
+        connection: &Connection,
+        family: &str,
+    ) -> Result<Option<Plan>> {
+        self.select(
+            connection,
+            "plans",
+            vec![Cond::Eq("family", text(Some(family)))],
+            "version desc",
+        )
+        .await?
+        .first()
+        .map(decode_plan)
+        .transpose()
     }
 
-    pub(crate) async fn plans(&self, connection: &Connection, latest_only: bool) -> Result<Vec<Plan>> {
+    pub(crate) async fn plans(
+        &self,
+        connection: &Connection,
+        latest_only: bool,
+    ) -> Result<Vec<Plan>> {
         let conditions = if latest_only {
             vec![Cond::Eq("is_latest", boolean(true))]
         } else {
@@ -416,7 +529,13 @@ impl Store {
             .collect()
     }
 
-    pub(crate) async fn mark_superseded(&self, connection: &Connection, family: &str, latest_id: i64, now: Timestamp) -> Result<()> {
+    pub(crate) async fn mark_superseded(
+        &self,
+        connection: &Connection,
+        family: &str,
+        latest_id: i64,
+        now: Timestamp,
+    ) -> Result<()> {
         let driver = connection.driver();
         let mut statement = Statement::new(driver);
         statement
@@ -436,7 +555,12 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) async fn insert_price(&self, connection: &Connection, price: &Price, now: Timestamp) -> Result<i64> {
+    pub(crate) async fn insert_price(
+        &self,
+        connection: &Connection,
+        price: &Price,
+        now: Timestamp,
+    ) -> Result<i64> {
         let driver = connection.driver();
         self.insert(
             connection,
@@ -444,12 +568,20 @@ impl Store {
             vec![
                 ("plan_id", int(Some(price.plan_id))),
                 ("interval_unit", text(Some(price.interval_unit.as_str()))),
-                ("interval_count", Value::Integer(Some(i32::try_from(price.interval_count).unwrap_or(i32::MAX)))),
+                (
+                    "interval_count",
+                    Value::Integer(Some(
+                        i32::try_from(price.interval_count).unwrap_or(i32::MAX),
+                    )),
+                ),
                 ("recurring", boolean(price.recurring)),
                 ("currency", text(Some(&price.currency))),
                 ("amount", int(Some(price.amount))),
                 ("compare_at", int(price.compare_at)),
-                ("label", json_value(driver, &serde_json::to_value(&price.label)?)),
+                (
+                    "label",
+                    json_value(driver, &serde_json::to_value(&price.label)?),
+                ),
                 ("is_default", boolean(price.is_default)),
                 ("active", boolean(price.active)),
                 ("sort_order", Value::Integer(Some(price.sort_order))),
@@ -460,7 +592,13 @@ impl Store {
         .await
     }
 
-    pub(crate) async fn set_price_active(&self, connection: &Connection, id: i64, active: bool, now: Timestamp) -> Result<u64> {
+    pub(crate) async fn set_price_active(
+        &self,
+        connection: &Connection,
+        id: i64,
+        active: bool,
+        now: Timestamp,
+    ) -> Result<u64> {
         self.update(
             connection,
             "prices",
@@ -470,11 +608,18 @@ impl Store {
         .await
     }
 
-    pub(crate) async fn prices(&self, connection: &Connection, plan_ids: &[i64]) -> Result<Vec<Price>> {
+    pub(crate) async fn prices(
+        &self,
+        connection: &Connection,
+        plan_ids: &[i64],
+    ) -> Result<Vec<Price>> {
         self.select(
             connection,
             "prices",
-            vec![Cond::In("plan_id", plan_ids.iter().map(|id| int(Some(*id))).collect())],
+            vec![Cond::In(
+                "plan_id",
+                plan_ids.iter().map(|id| int(Some(*id))).collect(),
+            )],
             "sort_order, id",
         )
         .await?
@@ -483,21 +628,41 @@ impl Store {
         .collect()
     }
 
-    fn feature_columns(driver: Driver, feature: &Feature, now: Timestamp) -> Result<Vec<(&'static str, Value<'static>)>> {
+    fn feature_columns(
+        driver: Driver,
+        feature: &Feature,
+        now: Timestamp,
+    ) -> Result<Vec<(&'static str, Value<'static>)>> {
         Ok(vec![
             ("key", text(Some(&feature.key))),
-            ("name", json_value(driver, &serde_json::to_value(&feature.name)?)),
-            ("description", json_value(driver, &serde_json::to_value(&feature.description)?)),
+            (
+                "name",
+                json_value(driver, &serde_json::to_value(&feature.name)?),
+            ),
+            (
+                "description",
+                json_value(driver, &serde_json::to_value(&feature.description)?),
+            ),
             ("kind", text(Some(feature.kind.as_str()))),
             ("unit", text(feature.unit.as_deref())),
             ("reset_period", text(Some(feature.reset_period.as_str()))),
             ("overage", text(Some(feature.overage.as_str()))),
-            ("thresholds", json_value(driver, &serde_json::to_value(&feature.thresholds)?)),
+            (
+                "thresholds",
+                json_value(driver, &serde_json::to_value(&feature.thresholds)?),
+            ),
             ("display", text(Some(feature.display.as_str()))),
             ("upsell_plan", text(feature.upsell_plan.as_deref())),
             ("always_available", boolean(feature.always_available)),
             ("every_plan", boolean(feature.every_plan)),
-            ("trial_days", Value::Integer(feature.trial_days.map(|d| i32::try_from(d).unwrap_or(i32::MAX)))),
+            (
+                "trial_days",
+                Value::Integer(
+                    feature
+                        .trial_days
+                        .map(|d| i32::try_from(d).unwrap_or(i32::MAX)),
+                ),
+            ),
             ("trial_uses", int(feature.trial_uses)),
             ("sort_order", Value::Integer(Some(feature.sort_order))),
             ("metadata", json_value(driver, &feature.metadata)),
@@ -505,16 +670,31 @@ impl Store {
         ])
     }
 
-    pub(crate) async fn insert_feature(&self, connection: &Connection, feature: &Feature, now: Timestamp) -> Result<i64> {
+    pub(crate) async fn insert_feature(
+        &self,
+        connection: &Connection,
+        feature: &Feature,
+        now: Timestamp,
+    ) -> Result<i64> {
         let mut columns = Self::feature_columns(connection.driver(), feature, now)?;
         columns.push(("created_at", ts(Some(now))));
         self.insert(connection, "features", columns).await
     }
 
-    pub(crate) async fn update_feature(&self, connection: &Connection, feature: &Feature, now: Timestamp) -> Result<u64> {
+    pub(crate) async fn update_feature(
+        &self,
+        connection: &Connection,
+        feature: &Feature,
+        now: Timestamp,
+    ) -> Result<u64> {
         let columns = Self::feature_columns(connection.driver(), feature, now)?;
-        self.update(connection, "features", columns, vec![Cond::Eq("id", int(Some(feature.id)))])
-            .await
+        self.update(
+            connection,
+            "features",
+            columns,
+            vec![Cond::Eq("id", int(Some(feature.id)))],
+        )
+        .await
     }
 
     pub(crate) async fn features(&self, connection: &Connection) -> Result<Vec<Feature>> {
@@ -525,11 +705,19 @@ impl Store {
             .collect()
     }
 
-    pub(crate) async fn set_plan_feature(&self, connection: &Connection, settings: &PlanFeature, now: Timestamp) -> Result<()> {
+    pub(crate) async fn set_plan_feature(
+        &self,
+        connection: &Connection,
+        settings: &PlanFeature,
+        now: Timestamp,
+    ) -> Result<()> {
         let sets = vec![
             ("enabled", boolean(settings.enabled)),
             ("limit_value", int(settings.limit)),
-            ("reset_period", text(settings.reset_period.map(ResetPeriod::as_str))),
+            (
+                "reset_period",
+                text(settings.reset_period.map(ResetPeriod::as_str)),
+            ),
             ("overage", text(settings.overage.map(Overage::as_str))),
             ("display", text(settings.display.map(Display::as_str))),
             ("unit_price", int(settings.unit_price)),
@@ -541,31 +729,47 @@ impl Store {
                 Cond::Eq("feature_id", int(Some(settings.feature_id))),
             ]
         };
-        if self.update(connection, "plan_features", sets.clone(), conditions()).await? == 0 {
+        if self
+            .update(connection, "plan_features", sets.clone(), conditions())
+            .await?
+            == 0
+        {
             let mut columns = vec![
                 ("plan_id", int(Some(settings.plan_id))),
                 ("feature_id", int(Some(settings.feature_id))),
                 ("created_at", ts(Some(now))),
             ];
             columns.extend(sets);
-            if !self.insert_ignore(connection, "plan_features", columns).await? {
+            if !self
+                .insert_ignore(connection, "plan_features", columns)
+                .await?
+            {
                 // A concurrent writer inserted it first: apply ours on top.
                 let sets = vec![
                     ("enabled", boolean(settings.enabled)),
                     ("limit_value", int(settings.limit)),
-                    ("reset_period", text(settings.reset_period.map(ResetPeriod::as_str))),
+                    (
+                        "reset_period",
+                        text(settings.reset_period.map(ResetPeriod::as_str)),
+                    ),
                     ("overage", text(settings.overage.map(Overage::as_str))),
                     ("display", text(settings.display.map(Display::as_str))),
                     ("unit_price", int(settings.unit_price)),
                     ("updated_at", ts(Some(now))),
                 ];
-                self.update(connection, "plan_features", sets, conditions()).await?;
+                self.update(connection, "plan_features", sets, conditions())
+                    .await?;
             }
         }
         Ok(())
     }
 
-    pub(crate) async fn remove_plan_feature(&self, connection: &Connection, plan_id: i64, feature_id: i64) -> Result<u64> {
+    pub(crate) async fn remove_plan_feature(
+        &self,
+        connection: &Connection,
+        plan_id: i64,
+        feature_id: i64,
+    ) -> Result<u64> {
         self.delete(
             connection,
             "plan_features",
@@ -577,11 +781,18 @@ impl Store {
         .await
     }
 
-    pub(crate) async fn plan_features(&self, connection: &Connection, plan_ids: &[i64]) -> Result<Vec<PlanFeature>> {
+    pub(crate) async fn plan_features(
+        &self,
+        connection: &Connection,
+        plan_ids: &[i64],
+    ) -> Result<Vec<PlanFeature>> {
         self.select(
             connection,
             "plan_features",
-            vec![Cond::In("plan_id", plan_ids.iter().map(|id| int(Some(*id))).collect())],
+            vec![Cond::In(
+                "plan_id",
+                plan_ids.iter().map(|id| int(Some(*id))).collect(),
+            )],
             "id",
         )
         .await?
@@ -592,8 +803,15 @@ impl Store {
 
     // ----- subscriptions -------------------------------------------------------------------
 
-    fn subscription_columns(driver: Driver, s: &Subscription) -> Vec<(&'static str, Value<'static>)> {
-        let current = if s.ended_at.is_some() { None } else { Some(s.slot.as_str()) };
+    fn subscription_columns(
+        driver: Driver,
+        s: &Subscription,
+    ) -> Vec<(&'static str, Value<'static>)> {
+        let current = if s.ended_at.is_some() {
+            None
+        } else {
+            Some(s.slot.as_str())
+        };
         vec![
             ("subscriber_type", text(Some(&s.subscriber.kind))),
             ("subscriber_id", text(Some(&s.subscriber.id))),
@@ -604,12 +822,21 @@ impl Store {
             ("quantity", int(Some(s.quantity))),
             ("status", text(Some(s.status.as_str()))),
             ("trial_ends_at", ts(s.trial_ends_at)),
-            ("trial_end_behavior", text(Some(s.trial_end_behavior.as_str()))),
+            (
+                "trial_end_behavior",
+                text(Some(s.trial_end_behavior.as_str())),
+            ),
             ("started_at", ts(Some(s.started_at))),
             ("period_start", ts(Some(s.period_start))),
             ("period_end", ts(s.period_end)),
-            ("grace_days", Value::Integer(Some(i32::try_from(s.grace_days).unwrap_or(i32::MAX)))),
-            ("suspend_days", Value::Integer(Some(i32::try_from(s.suspend_days).unwrap_or(i32::MAX)))),
+            (
+                "grace_days",
+                Value::Integer(Some(i32::try_from(s.grace_days).unwrap_or(i32::MAX))),
+            ),
+            (
+                "suspend_days",
+                Value::Integer(Some(i32::try_from(s.suspend_days).unwrap_or(i32::MAX))),
+            ),
             ("recurring", boolean(s.recurring)),
             ("cancel_at_period_end", boolean(s.cancel_at_period_end)),
             ("canceled_at", ts(s.canceled_at)),
@@ -630,12 +857,20 @@ impl Store {
 
     /// Insert a subscription. A current subscription already in the slot makes the insert fail
     /// with [`SubscriptionError::AlreadySubscribed`] (the unique key, invariant I2).
-    pub(crate) async fn insert_subscription(&self, connection: &Connection, s: &Subscription, now: Timestamp) -> Result<i64> {
+    pub(crate) async fn insert_subscription(
+        &self,
+        connection: &Connection,
+        s: &Subscription,
+        now: Timestamp,
+    ) -> Result<i64> {
         let mut columns = Self::subscription_columns(connection.driver(), s);
         columns.push(("lock_version", int(Some(0))));
         columns.push(("created_at", ts(Some(now))));
         columns.push(("updated_at", ts(Some(now))));
-        if !self.insert_ignore(connection, "subscriptions", columns).await? {
+        if !self
+            .insert_ignore(connection, "subscriptions", columns)
+            .await?
+        {
             let existing = self
                 .subscription_in_slot(connection, &s.subscriber, &s.slot)
                 .await?
@@ -661,12 +896,19 @@ impl Store {
         row.first()
             .map(|row| row.try_get::<i64>("id"))
             .transpose()?
-            .ok_or_else(|| SubscriptionError::Invalid("the subscription insert returned no row".into()).into())
+            .ok_or_else(|| {
+                SubscriptionError::Invalid("the subscription insert returned no row".into()).into()
+            })
     }
 
     /// Save a subscription if nobody changed it since it was read (optimistic lock). Bumps
     /// `lock_version` in `s`.
-    pub(crate) async fn save_subscription(&self, connection: &Connection, s: &mut Subscription, now: Timestamp) -> Result<()> {
+    pub(crate) async fn save_subscription(
+        &self,
+        connection: &Connection,
+        s: &mut Subscription,
+        now: Timestamp,
+    ) -> Result<()> {
         let mut sets = Self::subscription_columns(connection.driver(), s);
         sets.push(("lock_version", int(Some(s.lock_version + 1))));
         sets.push(("updated_at", ts(Some(now))));
@@ -687,24 +929,39 @@ impl Store {
                 s.lock_version += 1;
                 Ok(())
             }
-            Err(error) if laravel::db::is_unique_violation(&error) => Err(SubscriptionError::AlreadySubscribed {
-                slot: s.slot.clone(),
-                existing: 0,
+            Err(error) if laravel::db::is_unique_violation(&error) => {
+                Err(SubscriptionError::AlreadySubscribed {
+                    slot: s.slot.clone(),
+                    existing: 0,
+                }
+                .into())
             }
-            .into()),
             Err(error) => Err(error),
         }
     }
 
-    pub(crate) async fn subscription(&self, connection: &Connection, id: i64) -> Result<Option<Subscription>> {
-        self.select_one(connection, "subscriptions", vec![Cond::Eq("id", int(Some(id)))])
-            .await?
-            .as_ref()
-            .map(decode_subscription)
-            .transpose()
+    pub(crate) async fn subscription(
+        &self,
+        connection: &Connection,
+        id: i64,
+    ) -> Result<Option<Subscription>> {
+        self.select_one(
+            connection,
+            "subscriptions",
+            vec![Cond::Eq("id", int(Some(id)))],
+        )
+        .await?
+        .as_ref()
+        .map(decode_subscription)
+        .transpose()
     }
 
-    pub(crate) async fn subscription_in_slot(&self, connection: &Connection, subscriber: &Subscriber, slot: &str) -> Result<Option<Subscription>> {
+    pub(crate) async fn subscription_in_slot(
+        &self,
+        connection: &Connection,
+        subscriber: &Subscriber,
+        slot: &str,
+    ) -> Result<Option<Subscription>> {
         let mut conditions = Self::subscriber_conds(subscriber);
         conditions.push(Cond::Eq("current_slot", text(Some(slot))));
         self.select_one(connection, "subscriptions", conditions)
@@ -715,7 +972,11 @@ impl Store {
     }
 
     /// The subscriber's subscriptions that haven't ended.
-    pub(crate) async fn current_subscriptions(&self, connection: &Connection, subscriber: &Subscriber) -> Result<Vec<Subscription>> {
+    pub(crate) async fn current_subscriptions(
+        &self,
+        connection: &Connection,
+        subscriber: &Subscriber,
+    ) -> Result<Vec<Subscription>> {
         let mut conditions = Self::subscriber_conds(subscriber);
         conditions.push(Cond::NotNull("current_slot"));
         self.select(connection, "subscriptions", conditions, "id")
@@ -726,16 +987,30 @@ impl Store {
     }
 
     /// Every subscription of the subscriber, newest first.
-    pub(crate) async fn subscriptions_of(&self, connection: &Connection, subscriber: &Subscriber) -> Result<Vec<Subscription>> {
-        self.select(connection, "subscriptions", Self::subscriber_conds(subscriber), "id desc")
-            .await?
-            .iter()
-            .map(decode_subscription)
-            .collect()
+    pub(crate) async fn subscriptions_of(
+        &self,
+        connection: &Connection,
+        subscriber: &Subscriber,
+    ) -> Result<Vec<Subscription>> {
+        self.select(
+            connection,
+            "subscriptions",
+            Self::subscriber_conds(subscriber),
+            "id desc",
+        )
+        .await?
+        .iter()
+        .map(decode_subscription)
+        .collect()
     }
 
     /// Up to `limit` current subscriptions with an id above `after`, by id.
-    pub(crate) async fn current_page(&self, connection: &Connection, after: i64, limit: usize) -> Result<Vec<Subscription>> {
+    pub(crate) async fn current_page(
+        &self,
+        connection: &Connection,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<Subscription>> {
         let driver = connection.driver();
         let mut statement = Statement::new(driver);
         statement
@@ -746,7 +1021,11 @@ impl Store {
                 quote(driver, "id")?
             ))
             .bind(int(Some(after)))
-            .push(&format!(" ORDER BY {} ASC LIMIT {}", quote(driver, "id")?, limit.max(1)));
+            .push(&format!(
+                " ORDER BY {} ASC LIMIT {}",
+                quote(driver, "id")?,
+                limit.max(1)
+            ));
         self.run_select(connection, statement)
             .await?
             .iter()
@@ -754,7 +1033,12 @@ impl Store {
             .collect()
     }
 
-    pub(crate) async fn upsert_addon(&self, connection: &Connection, addon: &SubscriptionAddon, now: Timestamp) -> Result<()> {
+    pub(crate) async fn upsert_addon(
+        &self,
+        connection: &Connection,
+        addon: &SubscriptionAddon,
+        now: Timestamp,
+    ) -> Result<()> {
         let updated = self
             .update(
                 connection,
@@ -788,7 +1072,12 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) async fn remove_addon(&self, connection: &Connection, subscription_id: i64, plan_id: i64) -> Result<u64> {
+    pub(crate) async fn remove_addon(
+        &self,
+        connection: &Connection,
+        subscription_id: i64,
+        plan_id: i64,
+    ) -> Result<u64> {
         self.delete(
             connection,
             "subscription_addons",
@@ -800,7 +1089,11 @@ impl Store {
         .await
     }
 
-    pub(crate) async fn addons(&self, connection: &Connection, subscription_ids: &[i64]) -> Result<Vec<SubscriptionAddon>> {
+    pub(crate) async fn addons(
+        &self,
+        connection: &Connection,
+        subscription_ids: &[i64],
+    ) -> Result<Vec<SubscriptionAddon>> {
         self.select(
             connection,
             "subscription_addons",
@@ -826,7 +1119,12 @@ impl Store {
 
     // ----- overrides and trials ------------------------------------------------------------
 
-    pub(crate) async fn insert_override(&self, connection: &Connection, o: &FeatureOverride, now: Timestamp) -> Result<i64> {
+    pub(crate) async fn insert_override(
+        &self,
+        connection: &Connection,
+        o: &FeatureOverride,
+        now: Timestamp,
+    ) -> Result<i64> {
         self.insert(
             connection,
             "overrides",
@@ -848,31 +1146,45 @@ impl Store {
         .await
     }
 
-    pub(crate) async fn delete_override(&self, connection: &Connection, subscriber: &Subscriber, id: i64) -> Result<u64> {
+    pub(crate) async fn delete_override(
+        &self,
+        connection: &Connection,
+        subscriber: &Subscriber,
+        id: i64,
+    ) -> Result<u64> {
         let mut conditions = Self::subscriber_conds(subscriber);
         conditions.push(Cond::Eq("id", int(Some(id))));
         self.delete(connection, "overrides", conditions).await
     }
 
-    pub(crate) async fn overrides(&self, connection: &Connection, subscriber: &Subscriber) -> Result<Vec<FeatureOverride>> {
-        self.select(connection, "overrides", Self::subscriber_conds(subscriber), "id")
-            .await?
-            .iter()
-            .map(|row| {
-                Ok(FeatureOverride {
-                    id: row.try_get("id")?,
-                    subscriber: subscriber.clone(),
-                    feature_id: row.try_get("feature_id")?,
-                    mode: OverrideMode::parse(&row.try_get::<String>("mode")?)?,
-                    value: row.try_get("value")?,
-                    display: opt_parse(row.try_get::<Option<String>>("display")?, Display::parse)?,
-                    starts_at: get_ts(row, "starts_at")?,
-                    ends_at: get_ts(row, "ends_at")?,
-                    reason: row.try_get("reason")?,
-                    source: row.try_get("source")?,
-                })
+    pub(crate) async fn overrides(
+        &self,
+        connection: &Connection,
+        subscriber: &Subscriber,
+    ) -> Result<Vec<FeatureOverride>> {
+        self.select(
+            connection,
+            "overrides",
+            Self::subscriber_conds(subscriber),
+            "id",
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(FeatureOverride {
+                id: row.try_get("id")?,
+                subscriber: subscriber.clone(),
+                feature_id: row.try_get("feature_id")?,
+                mode: OverrideMode::parse(&row.try_get::<String>("mode")?)?,
+                value: row.try_get("value")?,
+                display: opt_parse(row.try_get::<Option<String>>("display")?, Display::parse)?,
+                starts_at: get_ts(row, "starts_at")?,
+                ends_at: get_ts(row, "ends_at")?,
+                reason: row.try_get("reason")?,
+                source: row.try_get("source")?,
             })
-            .collect()
+        })
+        .collect()
     }
 
     /// Record a plan trial; `false` when the subscriber already used this scope.
@@ -900,15 +1212,31 @@ impl Store {
         .await
     }
 
-    pub(crate) async fn attach_trial(&self, connection: &Connection, subscriber: &Subscriber, scope: &str, subscription_id: i64) -> Result<()> {
+    pub(crate) async fn attach_trial(
+        &self,
+        connection: &Connection,
+        subscriber: &Subscriber,
+        scope: &str,
+        subscription_id: i64,
+    ) -> Result<()> {
         let mut conditions = Self::subscriber_conds(subscriber);
         conditions.push(Cond::Eq("scope", text(Some(scope))));
-        self.update(connection, "trials", vec![("subscription_id", int(Some(subscription_id)))], conditions)
-            .await?;
+        self.update(
+            connection,
+            "trials",
+            vec![("subscription_id", int(Some(subscription_id)))],
+            conditions,
+        )
+        .await?;
         Ok(())
     }
 
-    pub(crate) async fn convert_trials(&self, connection: &Connection, subscription_id: i64, now: Timestamp) -> Result<()> {
+    pub(crate) async fn convert_trials(
+        &self,
+        connection: &Connection,
+        subscription_id: i64,
+        now: Timestamp,
+    ) -> Result<()> {
         self.update(
             connection,
             "trials",
@@ -922,15 +1250,28 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) async fn trial_scopes(&self, connection: &Connection, subscriber: &Subscriber) -> Result<Vec<String>> {
-        self.select(connection, "trials", Self::subscriber_conds(subscriber), "id")
-            .await?
-            .iter()
-            .map(|row| row.try_get::<String>("scope"))
-            .collect()
+    pub(crate) async fn trial_scopes(
+        &self,
+        connection: &Connection,
+        subscriber: &Subscriber,
+    ) -> Result<Vec<String>> {
+        self.select(
+            connection,
+            "trials",
+            Self::subscriber_conds(subscriber),
+            "id",
+        )
+        .await?
+        .iter()
+        .map(|row| row.try_get::<String>("scope"))
+        .collect()
     }
 
-    pub(crate) async fn insert_feature_trial(&self, connection: &Connection, trial: &FeatureTrial) -> Result<bool> {
+    pub(crate) async fn insert_feature_trial(
+        &self,
+        connection: &Connection,
+        trial: &FeatureTrial,
+    ) -> Result<bool> {
         self.insert_ignore(
             connection,
             "feature_trials",
@@ -947,26 +1288,40 @@ impl Store {
         .await
     }
 
-    pub(crate) async fn feature_trials(&self, connection: &Connection, subscriber: &Subscriber) -> Result<Vec<FeatureTrial>> {
-        self.select(connection, "feature_trials", Self::subscriber_conds(subscriber), "id")
-            .await?
-            .iter()
-            .map(|row| {
-                Ok(FeatureTrial {
-                    id: row.try_get("id")?,
-                    subscriber: subscriber.clone(),
-                    feature_id: row.try_get("feature_id")?,
-                    started_at: get_ts_req(row, "started_at")?,
-                    ends_at: get_ts(row, "ends_at")?,
-                    uses_limit: row.try_get("uses_limit")?,
-                    uses: row.try_get("uses")?,
-                })
+    pub(crate) async fn feature_trials(
+        &self,
+        connection: &Connection,
+        subscriber: &Subscriber,
+    ) -> Result<Vec<FeatureTrial>> {
+        self.select(
+            connection,
+            "feature_trials",
+            Self::subscriber_conds(subscriber),
+            "id",
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(FeatureTrial {
+                id: row.try_get("id")?,
+                subscriber: subscriber.clone(),
+                feature_id: row.try_get("feature_id")?,
+                started_at: get_ts_req(row, "started_at")?,
+                ends_at: get_ts(row, "ends_at")?,
+                uses_limit: row.try_get("uses_limit")?,
+                uses: row.try_get("uses")?,
             })
-            .collect()
+        })
+        .collect()
     }
 
     /// Use `amount` of a feature trial, atomically within its limit. `false` when it doesn't fit.
-    pub(crate) async fn use_feature_trial(&self, connection: &Connection, id: i64, amount: i64) -> Result<bool> {
+    pub(crate) async fn use_feature_trial(
+        &self,
+        connection: &Connection,
+        id: i64,
+        amount: i64,
+    ) -> Result<bool> {
         let driver = connection.driver();
         let uses = quote(driver, "uses")?;
         let limit = quote(driver, "uses_limit")?;
@@ -1024,6 +1379,7 @@ impl Store {
 
     /// Add `amount` to the window's usage in one statement. With `limit`, only when the result
     /// stays within it (`used + amount <= limit`); `false` when it doesn't fit.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn add_usage(
         &self,
         connection: &Connection,
@@ -1038,11 +1394,17 @@ impl Store {
         let used = quote(driver, "used")?;
         let mut statement = Statement::new(driver);
         statement
-            .push(&format!("UPDATE {} SET {used} = {used} + ", self.table(driver, "usage")?))
+            .push(&format!(
+                "UPDATE {} SET {used} = {used} + ",
+                self.table(driver, "usage")?
+            ))
             .bind(int(Some(amount)))
             .push(&format!(", {} = ", quote(driver, "updated_at")?))
             .bind(ts(Some(now)));
-        Self::push_where(&mut statement, Self::usage_conds(subscriber, feature_id, key))?;
+        Self::push_where(
+            &mut statement,
+            Self::usage_conds(subscriber, feature_id, key),
+        )?;
         if let Some(limit) = limit {
             statement
                 .push(&format!(" AND {used} + "))
@@ -1052,7 +1414,10 @@ impl Store {
         }
         if amount < 0 {
             // Releasing never goes below zero.
-            statement.push(&format!(" AND {used} + ")).bind(int(Some(amount))).push(" >= 0");
+            statement
+                .push(&format!(" AND {used} + "))
+                .bind(int(Some(amount)))
+                .push(" >= 0");
         }
         Ok(self.run_update(connection, statement).await? > 0)
     }
@@ -1078,9 +1443,19 @@ impl Store {
     }
 
     /// `(used, notified)` of a window, zeros when there is no row.
-    pub(crate) async fn usage(&self, connection: &Connection, subscriber: &Subscriber, feature_id: i64, key: &str) -> Result<(i64, i64)> {
+    pub(crate) async fn usage(
+        &self,
+        connection: &Connection,
+        subscriber: &Subscriber,
+        feature_id: i64,
+        key: &str,
+    ) -> Result<(i64, i64)> {
         match self
-            .select_one(connection, "usage", Self::usage_conds(subscriber, feature_id, key))
+            .select_one(
+                connection,
+                "usage",
+                Self::usage_conds(subscriber, feature_id, key),
+            )
             .await?
         {
             Some(row) => Ok((row.try_get("used")?, row.try_get("notified")?)),
@@ -1089,12 +1464,27 @@ impl Store {
     }
 
     /// Every usage value of the subscriber for windows in `keys` per feature id.
-    pub(crate) async fn usage_rows(&self, connection: &Connection, subscriber: &Subscriber) -> Result<Vec<(i64, String, i64)>> {
-        self.select(connection, "usage", Self::subscriber_conds(subscriber), "id")
-            .await?
-            .iter()
-            .map(|row| Ok((row.try_get("feature_id")?, row.try_get("period_key")?, row.try_get("used")?)))
-            .collect()
+    pub(crate) async fn usage_rows(
+        &self,
+        connection: &Connection,
+        subscriber: &Subscriber,
+    ) -> Result<Vec<(i64, String, i64)>> {
+        self.select(
+            connection,
+            "usage",
+            Self::subscriber_conds(subscriber),
+            "id",
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            Ok((
+                row.try_get("feature_id")?,
+                row.try_get("period_key")?,
+                row.try_get("used")?,
+            ))
+        })
+        .collect()
     }
 
     pub(crate) async fn set_notified(
@@ -1109,7 +1499,12 @@ impl Store {
         let mut conditions = Self::usage_conds(subscriber, feature_id, key);
         conditions.push(Cond::Eq("notified", int(Some(before))));
         Ok(self
-            .update(connection, "usage", vec![("notified", int(Some(mask)))], conditions)
+            .update(
+                connection,
+                "usage",
+                vec![("notified", int(Some(mask)))],
+                conditions,
+            )
             .await?
             > 0)
     }
@@ -1144,7 +1539,13 @@ impl Store {
         .await
     }
 
-    pub(crate) async fn delete_usage_record(&self, connection: &Connection, subscriber: &Subscriber, feature_id: i64, idempotency_key: &str) -> Result<()> {
+    pub(crate) async fn delete_usage_record(
+        &self,
+        connection: &Connection,
+        subscriber: &Subscriber,
+        feature_id: i64,
+        idempotency_key: &str,
+    ) -> Result<()> {
         let mut conditions = Self::subscriber_conds(subscriber);
         conditions.push(Cond::Eq("feature_id", int(Some(feature_id))));
         conditions.push(Cond::Eq("idempotency_key", text(Some(idempotency_key))));
@@ -1156,7 +1557,12 @@ impl Store {
 
     /// Insert an invoice with its lines, or return the existing one with the same idempotency key.
     /// The `bool` is whether it was created now.
-    pub(crate) async fn insert_invoice(&self, connection: &Connection, invoice: &Invoice, now: Timestamp) -> Result<(Invoice, bool)> {
+    pub(crate) async fn insert_invoice(
+        &self,
+        connection: &Connection,
+        invoice: &Invoice,
+        now: Timestamp,
+    ) -> Result<(Invoice, bool)> {
         if let Some(key) = &invoice.idempotency_key
             && let Some(existing) = self.invoice_by_key(connection, key).await?
         {
@@ -1175,11 +1581,17 @@ impl Store {
             ("period_start", ts(invoice.period_start)),
             ("period_end", ts(invoice.period_end)),
             ("reason", text(Some(&invoice.reason))),
-            ("periods", Value::Integer(Some(i32::try_from(invoice.periods).unwrap_or(1)))),
+            (
+                "periods",
+                Value::Integer(Some(i32::try_from(invoice.periods).unwrap_or(1))),
+            ),
             ("idempotency_key", text(invoice.idempotency_key.as_deref())),
             ("due_at", ts(invoice.due_at)),
             ("paid_at", ts(invoice.paid_at)),
-            ("payment_reference", text(invoice.payment_reference.as_deref())),
+            (
+                "payment_reference",
+                text(invoice.payment_reference.as_deref()),
+            ),
             ("payment_url", text(invoice.payment_url.as_deref())),
             ("metadata", json_value(driver, &invoice.metadata)),
             ("created_at", ts(Some(now))),
@@ -1194,10 +1606,13 @@ impl Store {
                     .ok_or_else(|| SubscriptionError::Invalid("invoice vanished".into()))?;
                 return Ok((existing, false));
             }
-            self.invoice_by_key(connection, invoice.idempotency_key.as_deref().unwrap_or_default())
-                .await?
-                .ok_or_else(|| SubscriptionError::Invalid("invoice vanished".into()))?
-                .id
+            self.invoice_by_key(
+                connection,
+                invoice.idempotency_key.as_deref().unwrap_or_default(),
+            )
+            .await?
+            .ok_or_else(|| SubscriptionError::Invalid("invoice vanished".into()))?
+            .id
         } else {
             self.insert(connection, "invoices", columns).await?
         };
@@ -1215,7 +1630,10 @@ impl Store {
                 "invoice_lines",
                 vec![
                     ("invoice_id", int(Some(inserted))),
-                    ("position", Value::Integer(Some(i32::try_from(position).unwrap_or(i32::MAX)))),
+                    (
+                        "position",
+                        Value::Integer(Some(i32::try_from(position).unwrap_or(i32::MAX))),
+                    ),
                     ("kind", text(Some(line.kind.as_str()))),
                     ("description", text(Some(&line.description))),
                     ("reference", text(line.reference.as_deref())),
@@ -1235,7 +1653,11 @@ impl Store {
 
     async fn invoice_by_key(&self, connection: &Connection, key: &str) -> Result<Option<Invoice>> {
         match self
-            .select_one(connection, "invoices", vec![Cond::Eq("idempotency_key", text(Some(key)))])
+            .select_one(
+                connection,
+                "invoices",
+                vec![Cond::Eq("idempotency_key", text(Some(key)))],
+            )
             .await?
         {
             Some(row) => Ok(Some(self.hydrate_invoice(connection, &row).await?)),
@@ -1243,7 +1665,11 @@ impl Store {
         }
     }
 
-    pub(crate) async fn invoice(&self, connection: &Connection, id: i64) -> Result<Option<Invoice>> {
+    pub(crate) async fn invoice(
+        &self,
+        connection: &Connection,
+        id: i64,
+    ) -> Result<Option<Invoice>> {
         match self
             .select_one(connection, "invoices", vec![Cond::Eq("id", int(Some(id)))])
             .await?
@@ -1253,9 +1679,18 @@ impl Store {
         }
     }
 
-    pub(crate) async fn invoices_of(&self, connection: &Connection, subscriber: &Subscriber) -> Result<Vec<Invoice>> {
+    pub(crate) async fn invoices_of(
+        &self,
+        connection: &Connection,
+        subscriber: &Subscriber,
+    ) -> Result<Vec<Invoice>> {
         let rows = self
-            .select(connection, "invoices", Self::subscriber_conds(subscriber), "id desc")
+            .select(
+                connection,
+                "invoices",
+                Self::subscriber_conds(subscriber),
+                "id desc",
+            )
             .await?;
         let mut invoices = Vec::with_capacity(rows.len());
         for row in &rows {
@@ -1264,7 +1699,11 @@ impl Store {
         Ok(invoices)
     }
 
-    pub(crate) async fn open_invoices(&self, connection: &Connection, subscription_id: i64) -> Result<Vec<Invoice>> {
+    pub(crate) async fn open_invoices(
+        &self,
+        connection: &Connection,
+        subscription_id: i64,
+    ) -> Result<Vec<Invoice>> {
         let rows = self
             .select(
                 connection,
@@ -1343,7 +1782,10 @@ impl Store {
         sets: Vec<(&'static str, Value<'static>)>,
         now: Timestamp,
     ) -> Result<bool> {
-        let mut all = vec![("status", text(Some(to.as_str()))), ("updated_at", ts(Some(now)))];
+        let mut all = vec![
+            ("status", text(Some(to.as_str()))),
+            ("updated_at", ts(Some(now))),
+        ];
         all.extend(sets);
         Ok(self
             .update(
@@ -1359,11 +1801,20 @@ impl Store {
             > 0)
     }
 
-    pub(crate) async fn set_payment_url(&self, connection: &Connection, id: i64, url: &str, now: Timestamp) -> Result<()> {
+    pub(crate) async fn set_payment_url(
+        &self,
+        connection: &Connection,
+        id: i64,
+        url: &str,
+        now: Timestamp,
+    ) -> Result<()> {
         self.update(
             connection,
             "invoices",
-            vec![("payment_url", text(Some(url))), ("updated_at", ts(Some(now)))],
+            vec![
+                ("payment_url", text(Some(url))),
+                ("updated_at", ts(Some(now))),
+            ],
             vec![Cond::Eq("id", int(Some(id)))],
         )
         .await?;
@@ -1371,7 +1822,11 @@ impl Store {
     }
 
     /// Record a payment; `false` when its reference was already recorded.
-    pub(crate) async fn insert_payment(&self, connection: &Connection, payment: &Payment) -> Result<bool> {
+    pub(crate) async fn insert_payment(
+        &self,
+        connection: &Connection,
+        payment: &Payment,
+    ) -> Result<bool> {
         let driver = connection.driver();
         self.insert_ignore(
             connection,
@@ -1389,44 +1844,65 @@ impl Store {
         .await
     }
 
-    pub(crate) async fn payment_by_reference(&self, connection: &Connection, reference: &str) -> Result<Option<Payment>> {
-        self.select_one(connection, "payments", vec![Cond::Eq("reference", text(Some(reference)))])
-            .await?
-            .map(|row| {
-                Ok(Payment {
-                    id: row.try_get("id")?,
-                    invoice_id: row.try_get("invoice_id")?,
-                    reference: row.try_get("reference")?,
-                    amount: row.try_get("amount")?,
-                    currency: row.try_get("currency")?,
-                    method: row.try_get("method")?,
-                    paid_at: get_ts_req(&row, "paid_at")?,
-                })
+    pub(crate) async fn payment_by_reference(
+        &self,
+        connection: &Connection,
+        reference: &str,
+    ) -> Result<Option<Payment>> {
+        self.select_one(
+            connection,
+            "payments",
+            vec![Cond::Eq("reference", text(Some(reference)))],
+        )
+        .await?
+        .map(|row| {
+            Ok(Payment {
+                id: row.try_get("id")?,
+                invoice_id: row.try_get("invoice_id")?,
+                reference: row.try_get("reference")?,
+                amount: row.try_get("amount")?,
+                currency: row.try_get("currency")?,
+                method: row.try_get("method")?,
+                paid_at: get_ts_req(&row, "paid_at")?,
             })
-            .transpose()
+        })
+        .transpose()
     }
 
-    pub(crate) async fn payments_of_invoice(&self, connection: &Connection, invoice_id: i64) -> Result<Vec<Payment>> {
-        self.select(connection, "payments", vec![Cond::Eq("invoice_id", int(Some(invoice_id)))], "id")
-            .await?
-            .iter()
-            .map(|row| {
-                Ok(Payment {
-                    id: row.try_get("id")?,
-                    invoice_id: row.try_get("invoice_id")?,
-                    reference: row.try_get("reference")?,
-                    amount: row.try_get("amount")?,
-                    currency: row.try_get("currency")?,
-                    method: row.try_get("method")?,
-                    paid_at: get_ts_req(row, "paid_at")?,
-                })
+    pub(crate) async fn payments_of_invoice(
+        &self,
+        connection: &Connection,
+        invoice_id: i64,
+    ) -> Result<Vec<Payment>> {
+        self.select(
+            connection,
+            "payments",
+            vec![Cond::Eq("invoice_id", int(Some(invoice_id)))],
+            "id",
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(Payment {
+                id: row.try_get("id")?,
+                invoice_id: row.try_get("invoice_id")?,
+                reference: row.try_get("reference")?,
+                amount: row.try_get("amount")?,
+                currency: row.try_get("currency")?,
+                method: row.try_get("method")?,
+                paid_at: get_ts_req(row, "paid_at")?,
             })
-            .collect()
+        })
+        .collect()
     }
 
     // ----- audit ---------------------------------------------------------------------------
 
-    pub(crate) async fn insert_audit(&self, connection: &Connection, entry: &AuditEntry) -> Result<()> {
+    pub(crate) async fn insert_audit(
+        &self,
+        connection: &Connection,
+        entry: &AuditEntry,
+    ) -> Result<()> {
         let driver = connection.driver();
         self.insert(
             connection,
@@ -1447,38 +1923,67 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) async fn audit(&self, connection: &Connection, subscriber: &Subscriber) -> Result<Vec<AuditEntry>> {
-        self.select(connection, "events", Self::subscriber_conds(subscriber), "id")
-            .await?
-            .iter()
-            .map(|row| {
-                Ok(AuditEntry {
-                    id: row.try_get("id")?,
-                    subscriber: subscriber.clone(),
-                    subscription_id: row.try_get("subscription_id")?,
-                    event: row.try_get("event")?,
-                    from_status: row.try_get("from_status")?,
-                    to_status: row.try_get("to_status")?,
-                    actor: row.try_get("actor")?,
-                    data: get_json(row, "data"),
-                    created_at: get_ts_req(row, "created_at")?,
-                })
+    pub(crate) async fn audit(
+        &self,
+        connection: &Connection,
+        subscriber: &Subscriber,
+    ) -> Result<Vec<AuditEntry>> {
+        self.select(
+            connection,
+            "events",
+            Self::subscriber_conds(subscriber),
+            "id",
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(AuditEntry {
+                id: row.try_get("id")?,
+                subscriber: subscriber.clone(),
+                subscription_id: row.try_get("subscription_id")?,
+                event: row.try_get("event")?,
+                from_status: row.try_get("from_status")?,
+                to_status: row.try_get("to_status")?,
+                actor: row.try_get("actor")?,
+                data: get_json(row, "data"),
+                created_at: get_ts_req(row, "created_at")?,
             })
-            .collect()
+        })
+        .collect()
     }
 
     // ----- gates ---------------------------------------------------------------------------
 
-    pub(crate) async fn upsert_gated_item(&self, connection: &Connection, item: &GatedItem, now: Timestamp) -> Result<()> {
+    pub(crate) async fn upsert_gated_item(
+        &self,
+        connection: &Connection,
+        item: &GatedItem,
+        now: Timestamp,
+    ) -> Result<()> {
         let driver = connection.driver();
         let sets = |driver| -> Result<Vec<(&'static str, Value<'static>)>> {
             Ok(vec![
-                ("requirement", json_value(driver, &serde_json::to_value(&item.requirement)?)),
-                ("drip_days", Value::Integer(item.drip_days.map(|d| i32::try_from(d).unwrap_or(i32::MAX)))),
+                (
+                    "requirement",
+                    json_value(driver, &serde_json::to_value(&item.requirement)?),
+                ),
+                (
+                    "drip_days",
+                    Value::Integer(item.drip_days.map(|d| i32::try_from(d).unwrap_or(i32::MAX))),
+                ),
                 ("unlock_at", ts(item.unlock_at)),
-                ("access_days", Value::Integer(item.access_days.map(|d| i32::try_from(d).unwrap_or(i32::MAX)))),
+                (
+                    "access_days",
+                    Value::Integer(
+                        item.access_days
+                            .map(|d| i32::try_from(d).unwrap_or(i32::MAX)),
+                    ),
+                ),
                 ("free_preview", boolean(item.free_preview)),
-                ("conditions", json_value(driver, &serde_json::to_value(&item.conditions)?)),
+                (
+                    "conditions",
+                    json_value(driver, &serde_json::to_value(&item.conditions)?),
+                ),
                 ("updated_at", ts(Some(now))),
             ])
         };
@@ -1488,21 +1993,34 @@ impl Store {
                 Cond::Eq("item_id", text(Some(&item.item_id))),
             ]
         };
-        if self.update(connection, "gated_items", sets(driver)?, conditions()).await? == 0 {
+        if self
+            .update(connection, "gated_items", sets(driver)?, conditions())
+            .await?
+            == 0
+        {
             let mut columns = vec![
                 ("item_type", text(Some(&item.item_type))),
                 ("item_id", text(Some(&item.item_id))),
                 ("created_at", ts(Some(now))),
             ];
             columns.extend(sets(driver)?);
-            if !self.insert_ignore(connection, "gated_items", columns).await? {
-                self.update(connection, "gated_items", sets(driver)?, conditions()).await?;
+            if !self
+                .insert_ignore(connection, "gated_items", columns)
+                .await?
+            {
+                self.update(connection, "gated_items", sets(driver)?, conditions())
+                    .await?;
             }
         }
         Ok(())
     }
 
-    pub(crate) async fn gated_item(&self, connection: &Connection, item_type: &str, item_id: &str) -> Result<Option<GatedItem>> {
+    pub(crate) async fn gated_item(
+        &self,
+        connection: &Connection,
+        item_type: &str,
+        item_id: &str,
+    ) -> Result<Option<GatedItem>> {
         self.select_one(
             connection,
             "gated_items",
@@ -1518,9 +2036,13 @@ impl Store {
                 item_type: row.try_get("item_type")?,
                 item_id: row.try_get("item_id")?,
                 requirement: serde_json::from_value(get_json(&row, "requirement"))?,
-                drip_days: row.try_get::<Option<i32>>("drip_days")?.map(|d| u32::try_from(d).unwrap_or(0)),
+                drip_days: row
+                    .try_get::<Option<i32>>("drip_days")?
+                    .map(|d| u32::try_from(d).unwrap_or(0)),
                 unlock_at: get_ts(&row, "unlock_at")?,
-                access_days: row.try_get::<Option<i32>>("access_days")?.map(|d| u32::try_from(d).unwrap_or(0)),
+                access_days: row
+                    .try_get::<Option<i32>>("access_days")?
+                    .map(|d| u32::try_from(d).unwrap_or(0)),
                 free_preview: get_bool(&row, "free_preview")?,
                 conditions: get_json_as(&row, "conditions"),
             })
@@ -1528,7 +2050,12 @@ impl Store {
         .transpose()
     }
 
-    pub(crate) async fn remove_gated_item(&self, connection: &Connection, item_type: &str, item_id: &str) -> Result<u64> {
+    pub(crate) async fn remove_gated_item(
+        &self,
+        connection: &Connection,
+        item_type: &str,
+        item_id: &str,
+    ) -> Result<u64> {
         self.delete(
             connection,
             "gated_items",
@@ -1540,7 +2067,12 @@ impl Store {
         .await
     }
 
-    pub(crate) async fn insert_item_override(&self, connection: &Connection, o: &ItemOverride, now: Timestamp) -> Result<i64> {
+    pub(crate) async fn insert_item_override(
+        &self,
+        connection: &Connection,
+        o: &ItemOverride,
+        now: Timestamp,
+    ) -> Result<i64> {
         self.insert(
             connection,
             "item_overrides",
@@ -1559,14 +2091,26 @@ impl Store {
         .await
     }
 
-    pub(crate) async fn delete_item_overrides(&self, connection: &Connection, subscriber: &Subscriber, item_type: &str, item_id: &str) -> Result<u64> {
+    pub(crate) async fn delete_item_overrides(
+        &self,
+        connection: &Connection,
+        subscriber: &Subscriber,
+        item_type: &str,
+        item_id: &str,
+    ) -> Result<u64> {
         let mut conditions = Self::subscriber_conds(subscriber);
         conditions.push(Cond::Eq("item_type", text(Some(item_type))));
         conditions.push(Cond::Eq("item_id", text(Some(item_id))));
         self.delete(connection, "item_overrides", conditions).await
     }
 
-    pub(crate) async fn item_overrides(&self, connection: &Connection, subscriber: &Subscriber, item_type: &str, item_id: &str) -> Result<Vec<ItemOverride>> {
+    pub(crate) async fn item_overrides(
+        &self,
+        connection: &Connection,
+        subscriber: &Subscriber,
+        item_type: &str,
+        item_id: &str,
+    ) -> Result<Vec<ItemOverride>> {
         let mut conditions = Self::subscriber_conds(subscriber);
         conditions.push(Cond::Eq("item_type", text(Some(item_type))));
         conditions.push(Cond::Eq("item_id", text(Some(item_id))));
@@ -1588,12 +2132,30 @@ impl Store {
     }
 
     /// Delete the trial records, usage and overrides older than `before` (housekeeping).
-    pub(crate) async fn prune_usage(&self, connection: &Connection, before: Timestamp) -> Result<u64> {
+    pub(crate) async fn prune_usage(
+        &self,
+        connection: &Connection,
+        before: Timestamp,
+    ) -> Result<u64> {
         let mut removed = self
-            .delete(connection, "usage", vec![Cond::NotNull("period_end"), Cond::Le("period_end", ts(Some(before)))])
+            .delete(
+                connection,
+                "usage",
+                vec![
+                    Cond::NotNull("period_end"),
+                    Cond::Le("period_end", ts(Some(before))),
+                ],
+            )
             .await?;
         removed += self
-            .delete(connection, "overrides", vec![Cond::NotNull("ends_at"), Cond::Le("ends_at", ts(Some(before)))])
+            .delete(
+                connection,
+                "overrides",
+                vec![
+                    Cond::NotNull("ends_at"),
+                    Cond::Le("ends_at", ts(Some(before))),
+                ],
+            )
             .await?;
         Ok(removed)
     }

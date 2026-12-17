@@ -27,7 +27,14 @@ fn print_report(console: &mut Console, report: &ProcessReport) {
     let rows: Vec<[String; 4]> = report
         .actions
         .iter()
-        .map(|a| [a.subscription_id.to_string(), a.subscriber.to_string(), a.action.clone(), a.detail.to_string()])
+        .map(|a| {
+            [
+                a.subscription_id.to_string(),
+                a.subscriber.to_string(),
+                a.action.clone(),
+                a.detail.to_string(),
+            ]
+        })
         .collect();
     if !rows.is_empty() {
         console.table(["Subscription", "Subscriber", "Action", "Detail"], rows);
@@ -68,7 +75,9 @@ impl ProcessSubscriptions {
         let service = Subscriptions::current().await?;
         #[cfg(feature = "tenancy")]
         if self.tenants {
-            let runs = service.process_tenants(self.tenant_type.as_deref(), self.dry_run).await?;
+            let runs = service
+                .process_tenants(self.tenant_type.as_deref(), self.dry_run)
+                .await?;
             let mut failed = 0;
             for run in runs {
                 match run.report {
@@ -125,7 +134,10 @@ impl ShowSubscriber {
                     s.slot.clone(),
                     s.plan.clone(),
                     s.lifecycle.status.to_string(),
-                    s.lifecycle.period_end.map(|end| end.to_string()).unwrap_or_else(|| "never".into()),
+                    s.lifecycle
+                        .period_end
+                        .map(|end| end.to_string())
+                        .unwrap_or_else(|| "never".into()),
                 ]
             })
             .collect();
@@ -181,7 +193,12 @@ impl ListPlans {
                     .prices_of(p.id)
                     .iter()
                     .filter(|price| self.all || price.active)
-                    .map(|price| format!("{} {} / {} {}", price.amount, price.currency, price.interval_count, price.interval_unit))
+                    .map(|price| {
+                        format!(
+                            "{} {} / {} {}",
+                            price.amount, price.currency, price.interval_count, price.interval_unit
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join(", ");
                 [
@@ -194,7 +211,17 @@ impl ListPlans {
                 ]
             })
             .collect();
-        console.table(["Key", "Name", "Kind", "Version", "Active", "Prices (minor units)"], rows);
+        console.table(
+            [
+                "Key",
+                "Name",
+                "Kind",
+                "Version",
+                "Active",
+                "Prices (minor units)",
+            ],
+            rows,
+        );
         Ok(0)
     }
 }

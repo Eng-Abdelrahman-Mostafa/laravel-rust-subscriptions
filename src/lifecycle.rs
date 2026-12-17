@@ -126,8 +126,15 @@ pub fn derive(subscription: &Subscription, now: Timestamp) -> Derived {
 }
 
 /// The state after the period (or an unpaid trial) ended at `end`.
-fn past_end(subscription: &Subscription, mut derived: Derived, end: Timestamp, now: Timestamp) -> Derived {
-    if subscription.cancel_at_period_end || !subscription.recurring && subscription.trial_ends_at.is_none() {
+fn past_end(
+    subscription: &Subscription,
+    mut derived: Derived,
+    end: Timestamp,
+    now: Timestamp,
+) -> Derived {
+    if subscription.cancel_at_period_end
+        || !subscription.recurring && subscription.trial_ends_at.is_none()
+    {
         derived.status = Status::Expired;
         derived.expires_at = Some(end);
         return finish(derived, now);
@@ -293,21 +300,33 @@ mod tests {
         s.trial_end_behavior = TrialEndBehavior::Expire;
         let expired = derive(&s, at("2026-01-15T00:00:00Z"));
         assert_eq!(expired.status, Status::Expired);
-        assert_eq!(derive(&s, at("2026-01-10T00:00:00Z")).expires_at, s.trial_ends_at);
+        assert_eq!(
+            derive(&s, at("2026-01-10T00:00:00Z")).expires_at,
+            s.trial_ends_at
+        );
     }
 
     #[test]
     fn cancellation_pause_suspension_and_lifetime() {
         let mut s = subscription();
         s.cancel_at_period_end = true;
-        assert_eq!(derive(&s, at("2026-01-20T00:00:00Z")).status, Status::Canceled);
+        assert_eq!(
+            derive(&s, at("2026-01-20T00:00:00Z")).status,
+            Status::Canceled
+        );
         assert!(derive(&s, at("2026-01-20T00:00:00Z")).entitled);
         // A canceled subscription has no grace.
-        assert_eq!(derive(&s, at("2026-02-01T00:00:00Z")).status, Status::Expired);
+        assert_eq!(
+            derive(&s, at("2026-02-01T00:00:00Z")).status,
+            Status::Expired
+        );
 
         let mut s = subscription();
         s.ended_at = Some(at("2026-01-10T00:00:00Z"));
-        assert_eq!(derive(&s, at("2026-01-10T00:00:00Z")).status, Status::Expired);
+        assert_eq!(
+            derive(&s, at("2026-01-10T00:00:00Z")).status,
+            Status::Expired
+        );
 
         let mut s = subscription();
         s.suspended_at = Some(at("2026-01-05T00:00:00Z"));
@@ -318,7 +337,10 @@ mod tests {
         let mut s = subscription();
         s.paused_at = Some(at("2026-01-10T00:00:00Z"));
         s.resumes_at = Some(at("2026-01-20T00:00:00Z"));
-        assert_eq!(derive(&s, at("2026-01-15T00:00:00Z")).status, Status::Paused);
+        assert_eq!(
+            derive(&s, at("2026-01-15T00:00:00Z")).status,
+            Status::Paused
+        );
         // After the pause the period end moves by the paused time, even before the job runs.
         let resumed = derive(&s, at("2026-02-05T00:00:00Z"));
         assert_eq!(resumed.status, Status::Active);
@@ -338,24 +360,37 @@ mod tests {
         s.recurring = false;
         let during = derive(&s, at("2026-01-20T00:00:00Z"));
         assert_eq!(during.expires_at, s.period_end);
-        assert_eq!(derive(&s, at("2026-02-01T00:00:00Z")).status, Status::Expired);
+        assert_eq!(
+            derive(&s, at("2026-02-01T00:00:00Z")).status,
+            Status::Expired
+        );
     }
 
     #[test]
     fn renewal_starts() {
         let start = at("2026-01-01T00:00:00Z");
-        let end = Some(at("2026-02-01T00:00:00Z"));
+        let end_at = at("2026-02-01T00:00:00Z");
+        let end = Some(end_at);
         // Early: continue from the end.
-        assert_eq!(renewal_start(start, end, true, at("2026-01-25T00:00:00Z")), end.unwrap());
+        assert_eq!(
+            renewal_start(start, end, true, at("2026-01-25T00:00:00Z")),
+            end_at
+        );
         // Late by less than a period: still from the end (late days aren't given back).
-        assert_eq!(renewal_start(start, end, true, at("2026-02-10T00:00:00Z")), end.unwrap());
+        assert_eq!(
+            renewal_start(start, end, true, at("2026-02-10T00:00:00Z")),
+            end_at
+        );
         // Away for longer than a period: from now.
         let now = at("2026-03-15T00:00:00Z");
         assert_eq!(renewal_start(start, end, true, now), now);
         // Never paid: from now (or the end when that is later).
         let now = at("2026-02-03T00:00:00Z");
         assert_eq!(renewal_start(start, end, false, now), now);
-        assert_eq!(renewal_start(start, end, false, at("2026-01-20T00:00:00Z")), end.unwrap());
+        assert_eq!(
+            renewal_start(start, end, false, at("2026-01-20T00:00:00Z")),
+            end_at
+        );
         assert_eq!(renewal_start(start, None, true, now), now);
     }
 }

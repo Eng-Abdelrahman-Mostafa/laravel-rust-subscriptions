@@ -24,8 +24,8 @@ pub mod provider;
 pub mod service;
 pub mod sql;
 pub mod store;
-pub mod subscribing;
 pub mod subscriber;
+pub mod subscribing;
 
 pub use config::{Realm, SubscriptionsConfig};
 pub use error::{Result, SubscriptionError};

@@ -70,7 +70,11 @@ impl Subscriptions {
     /// # Errors
     ///
     /// Fails when the tenants can't be listed.
-    pub async fn process_tenants(&self, tenant_type: Option<&str>, dry_run: bool) -> Result<Vec<TenantRun>> {
+    pub async fn process_tenants(
+        &self,
+        tenant_type: Option<&str>,
+        dry_run: bool,
+    ) -> Result<Vec<TenantRun>> {
         let tenancy = Tenancy::current_instance().await?;
         let tenants = tenancy.store().all(tenant_type).await?;
         let mut runs = Vec::with_capacity(tenants.len());

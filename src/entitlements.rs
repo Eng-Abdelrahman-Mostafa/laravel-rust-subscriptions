@@ -9,12 +9,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::entitlement::{
-    Decision, Facts, Grant, Reason, Resolution, TrialOffer, Upsell, crossed_thresholds, display_for, resolve,
+    Decision, Facts, Grant, Reason, Resolution, TrialOffer, Upsell, crossed_thresholds,
+    display_for, resolve,
 };
 use crate::error::{Result, SubscriptionError};
 use crate::events::EventKind;
 use crate::lifecycle::Derived;
-use crate::model::{Display, Feature, FeatureKind, FeatureOverride, FeatureTrial, OverrideMode, Overage, Plan, PlanKind, Status};
+use crate::model::{
+    Display, Feature, FeatureKind, FeatureOverride, FeatureTrial, Overage, OverrideMode, Plan,
+    PlanKind, Status,
+};
 use crate::period::{Window, add_days, window};
 use crate::service::{Catalog, SubscriberRows, Subscriptions};
 use crate::subscriber::Subscriber;
@@ -170,7 +174,10 @@ pub struct Snapshot {
 }
 
 impl Subscriptions {
-    pub(crate) async fn facts_for(&self, subscriber: &Subscriber) -> Result<(Catalog, SubscriberRows, Facts)> {
+    pub(crate) async fn facts_for(
+        &self,
+        subscriber: &Subscriber,
+    ) -> Result<(Catalog, SubscriberRows, Facts)> {
         let catalog = self.catalog().await?;
         let rows = self.rows(subscriber).await?;
         let facts = self.facts(&catalog, subscriber, &rows);
@@ -186,10 +193,20 @@ impl Subscriptions {
         subscriber: &Subscriber,
         now: Timestamp,
     ) -> Result<(Window, i64)> {
-        let window = window(grant.reset_period, now, &self.config().timezone, grant.cycle)?;
+        let window = window(
+            grant.reset_period,
+            now,
+            &self.config().timezone,
+            grant.cycle,
+        )?;
         let used = match self.meter(&feature.key) {
             Some(meter) => meter.measure(subscriber, &window).await?,
-            None => self.store().usage(connection, subscriber, feature.id, &window.key).await?.0,
+            None => {
+                self.store()
+                    .usage(connection, subscriber, feature.id, &window.key)
+                    .await?
+                    .0
+            }
         };
         Ok((window, used))
     }
@@ -211,19 +228,27 @@ impl Subscriptions {
         };
         let display = display_for(feature, facts, now);
         let (used, resets_at) = match &resolution {
-            Resolution::Granted(grant) if feature.kind.is_quantified() && grant.trial_id.is_none() => {
-                let (window, used) = self.measured(connection, feature, grant, &facts.subscriber, now).await?;
+            Resolution::Granted(grant)
+                if feature.kind.is_quantified() && grant.trial_id.is_none() =>
+            {
+                let (window, used) = self
+                    .measured(connection, feature, grant, &facts.subscriber, now)
+                    .await?;
                 (used, window.end)
             }
             _ => (0, None),
         };
-        let mut decision = Decision::from_resolution(feature, &resolution, display, used, resets_at, amount);
+        let mut decision =
+            Decision::from_resolution(feature, &resolution, display, used, resets_at, amount);
         if !decision.allowed {
             decision.upsell = self.upsell(catalog, feature, facts).await;
             decision.trial = TrialOffer {
                 available: feature.has_trial()
                     && self.config().trials_enabled
-                    && !facts.feature_trials.iter().any(|t| t.feature_id == feature.id)
+                    && !facts
+                        .feature_trials
+                        .iter()
+                        .any(|t| t.feature_id == feature.id)
                     && decision.reason != Some(Reason::Disabled),
                 days: feature.trial_days,
                 uses: feature.trial_uses,
@@ -236,7 +261,11 @@ impl Subscriptions {
     /// offered to the subscriber that includes it (requirement R15).
     async fn upsell(&self, catalog: &Catalog, feature: &Feature, facts: &Facts) -> Option<Upsell> {
         let audiences = self.audiences_of(&facts.subscriber).await;
-        let held: Vec<i64> = facts.subscriptions.iter().map(|s| s.subscription.plan_id).collect();
+        let held: Vec<i64> = facts
+            .subscriptions
+            .iter()
+            .map(|s| s.subscription.plan_id)
+            .collect();
         let to_upsell = |plan: &Plan| -> Upsell {
             let price = catalog
                 .prices_of(plan.id)
@@ -251,7 +280,10 @@ impl Subscriptions {
                 amount: price.map(|p| p.amount),
                 currency: price.map(|p| p.currency.clone()),
                 trial_available: trial_days.is_some()
-                    && !facts.used_trial_scopes.iter().any(|scope| scope == plan.trial_scope()),
+                    && !facts
+                        .used_trial_scopes
+                        .iter()
+                        .any(|scope| scope == plan.trial_scope()),
                 trial_days,
             }
         };
@@ -303,10 +335,16 @@ impl Subscriptions {
     /// # Errors
     ///
     /// Fails when the database can't be read.
-    pub async fn check_amount(&self, subscriber: &Subscriber, feature: &str, amount: i64) -> Result<Decision> {
+    pub async fn check_amount(
+        &self,
+        subscriber: &Subscriber,
+        feature: &str,
+        amount: i64,
+    ) -> Result<Decision> {
         let (catalog, _, facts) = self.facts_for(subscriber).await?;
         let connection = self.connection().await?;
-        self.decide(&connection, &catalog, &facts, feature, amount, Self::now()).await
+        self.decide(&connection, &catalog, &facts, feature, amount, Self::now())
+            .await
     }
 
     /// Whether the subscriber can use one more unit of the feature. Any error denies.
@@ -365,7 +403,9 @@ impl Subscriptions {
         amount: i64,
         idempotency_key: Option<&str>,
     ) -> Result<Decision> {
-        let decision = self.try_consume(subscriber, feature, amount, idempotency_key).await?;
+        let decision = self
+            .try_consume(subscriber, feature, amount, idempotency_key)
+            .await?;
         if decision.allowed {
             return Ok(decision);
         }
@@ -389,7 +429,10 @@ impl Subscriptions {
             return Err(SubscriptionError::Invalid("consume at least 1 unit".into()).into());
         }
         if self.meter(feature_key).is_some() {
-            return Err(SubscriptionError::Invalid(format!("`{feature_key}` is measured by a meter; it can't be consumed")).into());
+            return Err(SubscriptionError::Invalid(format!(
+                "`{feature_key}` is measured by a meter; it can't be consumed"
+            ))
+            .into());
         }
         let (catalog, _, facts) = self.facts_for(subscriber).await?;
         let now = Self::now();
@@ -397,7 +440,9 @@ impl Subscriptions {
         let resolution = resolve(&registry, &facts, feature_key, now);
         let Resolution::Granted(grant) = resolution else {
             let connection = self.connection().await?;
-            return self.decide(&connection, &catalog, &facts, feature_key, amount, now).await;
+            return self
+                .decide(&connection, &catalog, &facts, feature_key, amount, now)
+                .await;
         };
         let feature = catalog
             .feature(feature_key)
@@ -405,13 +450,26 @@ impl Subscriptions {
             .ok_or_else(|| SubscriptionError::FeatureNotFound(feature_key.to_owned()))?;
         if !feature.kind.is_quantified() {
             let connection = self.connection().await?;
-            return self.decide(&connection, &catalog, &facts, feature_key, amount, now).await;
+            return self
+                .decide(&connection, &catalog, &facts, feature_key, amount, now)
+                .await;
         }
         let consumed = self
             .write(async |connection, outbox| {
                 let store = self.store();
                 if let Some(trial_id) = grant.trial_id {
+                    // The ledger row first, so a retried request counts once on a trial too.
+                    if let Some(key) = idempotency_key
+                        && !store
+                            .insert_usage_record(connection, subscriber, feature.id, Some(key), amount, "trial", None, now)
+                            .await?
+                    {
+                        return Ok(true);
+                    }
                     if !store.use_feature_trial(connection, trial_id, amount).await? {
+                        if let Some(key) = idempotency_key {
+                            store.delete_usage_record(connection, subscriber, feature.id, key).await?;
+                        }
                         return Ok(false);
                     }
                     outbox.touch(subscriber);
@@ -476,7 +534,9 @@ impl Subscriptions {
         } else {
             (catalog, SubscriberRows::default(), facts)
         };
-        let mut decision = self.decide(&connection, &catalog, &facts, feature_key, 0, now).await?;
+        let mut decision = self
+            .decide(&connection, &catalog, &facts, feature_key, 0, now)
+            .await?;
         if !consumed {
             decision.allowed = false;
             decision.reason = Some(Reason::QuotaExceeded);
@@ -487,7 +547,10 @@ impl Subscriptions {
         Ok(decision)
     }
 
-    async fn facts_from_db(&self, subscriber: &Subscriber) -> Result<(Catalog, SubscriberRows, Facts)> {
+    async fn facts_from_db(
+        &self,
+        subscriber: &Subscriber,
+    ) -> Result<(Catalog, SubscriberRows, Facts)> {
         let catalog = self.catalog().await?;
         let rows = self.load_rows(subscriber).await?;
         let facts = self.facts(&catalog, subscriber, &rows);
@@ -500,7 +563,12 @@ impl Subscriptions {
     /// # Errors
     ///
     /// Fails when the feature is unknown or the database fails.
-    pub async fn release(&self, subscriber: &Subscriber, feature_key: &str, amount: i64) -> Result<()> {
+    pub async fn release(
+        &self,
+        subscriber: &Subscriber,
+        feature_key: &str,
+        amount: i64,
+    ) -> Result<()> {
         let (catalog, _, facts) = self.facts_for(subscriber).await?;
         let feature = catalog
             .feature(feature_key)
@@ -513,11 +581,22 @@ impl Subscriptions {
         };
         let window = window(reset, now, &self.config().timezone, cycle)?;
         self.write(async |connection, _outbox| {
-            let (used, _) = self.store().usage(connection, subscriber, feature.id, &window.key).await?;
+            let (used, _) = self
+                .store()
+                .usage(connection, subscriber, feature.id, &window.key)
+                .await?;
             let give_back = amount.clamp(0, used);
             if give_back > 0 {
                 self.store()
-                    .add_usage(connection, subscriber, feature.id, &window.key, -give_back, None, now)
+                    .add_usage(
+                        connection,
+                        subscriber,
+                        feature.id,
+                        &window.key,
+                        -give_back,
+                        None,
+                        now,
+                    )
                     .await?;
             }
             Ok(())
@@ -531,7 +610,12 @@ impl Subscriptions {
     /// # Errors
     ///
     /// Fails when the feature is unknown, `value` is negative, or the database fails.
-    pub async fn set_usage(&self, subscriber: &Subscriber, feature_key: &str, value: i64) -> Result<()> {
+    pub async fn set_usage(
+        &self,
+        subscriber: &Subscriber,
+        feature_key: &str,
+        value: i64,
+    ) -> Result<()> {
         if value < 0 {
             return Err(SubscriptionError::Invalid("usage can't be negative".into()).into());
         }
@@ -545,7 +629,9 @@ impl Subscriptions {
             Resolution::Granted(grant) => Some(grant),
             Resolution::Denied(_) => None,
         };
-        let (reset, cycle) = grant.as_ref().map_or((feature.reset_period, None), |g| (g.reset_period, g.cycle));
+        let (reset, cycle) = grant
+            .as_ref()
+            .map_or((feature.reset_period, None), |g| (g.reset_period, g.cycle));
         let window = window(reset, now, &self.config().timezone, cycle)?;
         self.write(async |connection, outbox| {
             let store = self.store();
@@ -583,9 +669,17 @@ impl Subscriptions {
     /// # Errors
     ///
     /// Fails when the feature is unknown or `add`/`set` has no value.
-    pub async fn grant(&self, subscriber: &Subscriber, feature_key: &str, grant: OverrideGrant) -> Result<FeatureOverride> {
+    pub async fn grant(
+        &self,
+        subscriber: &Subscriber,
+        feature_key: &str,
+        grant: OverrideGrant,
+    ) -> Result<FeatureOverride> {
         if matches!(grant.mode, OverrideMode::Add | OverrideMode::Set) && grant.value.is_none() {
-            return Err(SubscriptionError::Invalid("`add` and `set` overrides need a value".into()).into());
+            return Err(SubscriptionError::Invalid(
+                "`add` and `set` overrides need a value".into(),
+            )
+            .into());
         }
         let catalog = self.load_catalog().await?;
         let feature = catalog
@@ -637,8 +731,16 @@ impl Subscriptions {
     /// Fails when the subscriber has no override with this id.
     pub async fn revoke(&self, subscriber: &Subscriber, override_id: i64) -> Result<()> {
         self.write(async |connection, outbox| {
-            if self.store().delete_override(connection, subscriber, override_id).await? == 0 {
-                return Err(SubscriptionError::Invalid(format!("override #{override_id} not found")).into());
+            if self
+                .store()
+                .delete_override(connection, subscriber, override_id)
+                .await?
+                == 0
+            {
+                return Err(SubscriptionError::Invalid(format!(
+                    "override #{override_id} not found"
+                ))
+                .into());
             }
             self.emit(
                 connection,
@@ -673,7 +775,11 @@ impl Subscriptions {
     ///
     /// Fails when the feature has no trial, trials are off, the subscriber already has the feature
     /// or used its trial.
-    pub async fn start_feature_trial(&self, subscriber: &Subscriber, feature_key: &str) -> Result<FeatureTrial> {
+    pub async fn start_feature_trial(
+        &self,
+        subscriber: &Subscriber,
+        feature_key: &str,
+    ) -> Result<FeatureTrial> {
         let (catalog, _, facts) = self.facts_for(subscriber).await?;
         let feature = catalog
             .feature(feature_key)
@@ -682,8 +788,13 @@ impl Subscriptions {
         if !feature.has_trial() || !self.config().trials_enabled {
             return Err(SubscriptionError::NoTrial(feature.key.clone()).into());
         }
-        if let Resolution::Granted(_) = resolve(&catalog.registry(), &facts, feature_key, Self::now()) {
-            return Err(SubscriptionError::Invalid(format!("the subscriber already has `{feature_key}`")).into());
+        if let Resolution::Granted(_) =
+            resolve(&catalog.registry(), &facts, feature_key, Self::now())
+        {
+            return Err(SubscriptionError::Invalid(format!(
+                "the subscriber already has `{feature_key}`"
+            ))
+            .into());
         }
         self.write(async |connection, outbox| {
             let now = Self::now();
@@ -692,11 +803,18 @@ impl Subscriptions {
                 subscriber: subscriber.clone(),
                 feature_id: feature.id,
                 started_at: now,
-                ends_at: feature.trial_days.map(|days| add_days(now, days)).transpose()?,
+                ends_at: feature
+                    .trial_days
+                    .map(|days| add_days(now, days))
+                    .transpose()?,
                 uses_limit: feature.trial_uses,
                 uses: 0,
             };
-            if !self.store().insert_feature_trial(connection, &trial).await? {
+            if !self
+                .store()
+                .insert_feature_trial(connection, &trial)
+                .await?
+            {
                 return Err(SubscriptionError::TrialUsed(feature.key.clone()).into());
             }
             self.emit(
@@ -738,7 +856,9 @@ impl Subscriptions {
         let mut ordered: Vec<&Feature> = catalog.features.iter().collect();
         ordered.sort_by_key(|f| (f.sort_order, f.id));
         for feature in ordered {
-            let decision = self.decide(&connection, &catalog, &facts, &feature.key, 1, now).await?;
+            let decision = self
+                .decide(&connection, &catalog, &facts, &feature.key, 1, now)
+                .await?;
             if decision.source.is_some() {
                 enabled.push(feature.key.clone());
                 map.insert(feature.key.clone(), true);
@@ -783,7 +903,10 @@ impl Subscriptions {
     /// # Errors
     ///
     /// Fails on a database error.
-    pub async fn usage_history(&self, subscriber: &Subscriber) -> Result<Vec<(String, String, i64)>> {
+    pub async fn usage_history(
+        &self,
+        subscriber: &Subscriber,
+    ) -> Result<Vec<(String, String, i64)>> {
         let catalog = self.catalog().await?;
         let connection = self.connection().await?;
         Ok(self
@@ -803,10 +926,18 @@ impl Subscriptions {
     /// # Errors
     ///
     /// Fails when the database can't be read.
-    pub async fn has_entitled_subscription(&self, subscriber: &Subscriber, slot: Option<&str>) -> Result<Option<Status>> {
+    pub async fn has_entitled_subscription(
+        &self,
+        subscriber: &Subscriber,
+        slot: Option<&str>,
+    ) -> Result<Option<Status>> {
         let rows = self.rows(subscriber).await?;
         let mut best: Option<Status> = None;
-        for subscription in rows.subscriptions.iter().filter(|s| slot.is_none_or(|slot| s.slot == slot)) {
+        for subscription in rows
+            .subscriptions
+            .iter()
+            .filter(|s| slot.is_none_or(|slot| s.slot == slot))
+        {
             let state = Self::state(subscription);
             if state.entitled {
                 return Ok(Some(state.status));
@@ -821,7 +952,9 @@ fn unknown(feature: &str) -> Decision {
     let probe = Feature::new(feature, FeatureKind::Boolean);
     Decision::from_resolution(
         &probe,
-        &Resolution::Denied(crate::entitlement::Denial { reason: Reason::UnknownFeature }),
+        &Resolution::Denied(crate::entitlement::Denial {
+            reason: Reason::UnknownFeature,
+        }),
         Display::Hidden,
         0,
         None,

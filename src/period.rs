@@ -293,7 +293,13 @@ mod tests {
         let start = at("2026-12-15T08:00:00Z");
         let end = at("2027-01-15T08:00:00Z");
         let now = at("2026-12-31T23:30:00Z");
-        let cycle = window(ResetPeriod::BillingCycle, now, "UTC", Some((start, Some(end)))).unwrap();
+        let cycle = window(
+            ResetPeriod::BillingCycle,
+            now,
+            "UTC",
+            Some((start, Some(end))),
+        )
+        .unwrap();
         assert_eq!(cycle.key, format!("c:{}", start.as_second()));
         assert_eq!(cycle.end, Some(end));
         // Lifetime or missing periods fall back to calendar months.

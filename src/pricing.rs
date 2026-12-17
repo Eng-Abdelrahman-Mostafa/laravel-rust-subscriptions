@@ -21,7 +21,12 @@ pub fn mul_div_round(amount: i64, numerator: i64, denominator: i64) -> i64 {
     let quotient = product / denominator;
     let remainder = product % denominator;
     let rounded = if 2 * remainder.abs() >= denominator.abs() {
-        quotient + if (product < 0) == (denominator < 0) { 1 } else { -1 }
+        quotient
+            + if (product < 0) == (denominator < 0) {
+                1
+            } else {
+                -1
+            }
     } else {
         quotient
     };
@@ -30,7 +35,12 @@ pub fn mul_div_round(amount: i64, numerator: i64, denominator: i64) -> i64 {
 
 /// The part of `amount` that covers the time from `now` to the period end.
 #[must_use]
-pub fn unused_share(amount: i64, period_start: Timestamp, period_end: Timestamp, now: Timestamp) -> i64 {
+pub fn unused_share(
+    amount: i64,
+    period_start: Timestamp,
+    period_end: Timestamp,
+    now: Timestamp,
+) -> i64 {
     let length = period_end.as_second() - period_start.as_second();
     if length <= 0 {
         return 0;
@@ -136,7 +146,11 @@ pub struct PricedItem {
 /// The lines of an invoice for `periods` periods of `items`, plus `overages` for the period that
 /// just ended (charged once, not per period).
 #[must_use]
-pub fn renewal_lines(items: &[PricedItem], periods: i64, overages: &[OverageItem]) -> Vec<InvoiceLine> {
+pub fn renewal_lines(
+    items: &[PricedItem],
+    periods: i64,
+    overages: &[OverageItem],
+) -> Vec<InvoiceLine> {
     let periods = periods.max(1);
     let mut lines = Vec::new();
     for item in items {
@@ -146,7 +160,13 @@ pub fn renewal_lines(items: &[PricedItem], periods: i64, overages: &[OverageItem
         } else {
             item.name.clone()
         };
-        lines.push(InvoiceLine::new(item.kind, description, Some(item.key.clone()), quantity, item.amount));
+        lines.push(InvoiceLine::new(
+            item.kind,
+            description,
+            Some(item.key.clone()),
+            quantity,
+            item.amount,
+        ));
     }
     for overage in overages {
         let billable = overage.billable();
@@ -172,8 +192,16 @@ pub fn renewal_lines(items: &[PricedItem], periods: i64, overages: &[OverageItem
 /// and what is owed (never below zero).
 #[must_use]
 pub fn totals(lines: &[InvoiceLine]) -> (i64, i64, i64) {
-    let subtotal: i64 = lines.iter().filter(|l| l.amount > 0).map(|l| l.amount).sum();
-    let discount: i64 = lines.iter().filter(|l| l.amount < 0).map(|l| -l.amount).sum();
+    let subtotal: i64 = lines
+        .iter()
+        .filter(|l| l.amount > 0)
+        .map(|l| l.amount)
+        .sum();
+    let discount: i64 = lines
+        .iter()
+        .filter(|l| l.amount < 0)
+        .map(|l| -l.amount)
+        .sum();
     (subtotal, discount, (subtotal - discount).max(0))
 }
 
@@ -208,36 +236,81 @@ mod tests {
         let end = at("2026-05-01T00:00:00Z"); // 30 days
         let now = at("2026-04-16T00:00:00Z"); // half-way
         let quote = prorate(3_000, 9_000, start, end, now);
-        assert_eq!(quote, Proration { credit: 1_500, charge: 4_500 });
+        assert_eq!(
+            quote,
+            Proration {
+                credit: 1_500,
+                charge: 4_500
+            }
+        );
         assert_eq!(quote.net(), 3_000);
         let lines = quote.lines("basic", "pro");
         assert_eq!(lines.iter().map(|l| l.amount).sum::<i64>(), 3_000);
         // A downgrade is a credit.
         assert_eq!(prorate(9_000, 3_000, start, end, now).net(), -3_000);
         // Before the period or after its end.
-        assert_eq!(unused_share(3_000, start, end, at("2026-03-01T00:00:00Z")), 3_000);
-        assert_eq!(unused_share(3_000, start, end, at("2026-06-01T00:00:00Z")), 0);
+        assert_eq!(
+            unused_share(3_000, start, end, at("2026-03-01T00:00:00Z")),
+            3_000
+        );
+        assert_eq!(
+            unused_share(3_000, start, end, at("2026-06-01T00:00:00Z")),
+            0
+        );
         assert_eq!(unused_share(3_000, end, start, now), 0);
     }
 
     #[test]
     fn renewal_lines_add_up() {
         let items = vec![
-            PricedItem { kind: LineKind::Plan, key: "pro".into(), name: "Pro".into(), amount: 50_000, quantity: 1 },
-            PricedItem { kind: LineKind::Addon, key: "seats".into(), name: "Seats".into(), amount: 1_000, quantity: 3 },
+            PricedItem {
+                kind: LineKind::Plan,
+                key: "pro".into(),
+                name: "Pro".into(),
+                amount: 50_000,
+                quantity: 1,
+            },
+            PricedItem {
+                kind: LineKind::Addon,
+                key: "seats".into(),
+                name: "Seats".into(),
+                amount: 1_000,
+                quantity: 3,
+            },
         ];
         // Extra-student billing: 620 active on a plan including 500, at 100 per student.
         let overages = vec![
-            OverageItem { feature: "students".into(), description: "Extra students".into(), used: 620, included: Some(500), unit_price: 100 },
-            OverageItem { feature: "sms".into(), description: "SMS".into(), used: 40, included: None, unit_price: 5 },
-            OverageItem { feature: "under".into(), description: "Under".into(), used: 10, included: Some(500), unit_price: 100 },
+            OverageItem {
+                feature: "students".into(),
+                description: "Extra students".into(),
+                used: 620,
+                included: Some(500),
+                unit_price: 100,
+            },
+            OverageItem {
+                feature: "sms".into(),
+                description: "SMS".into(),
+                used: 40,
+                included: None,
+                unit_price: 5,
+            },
+            OverageItem {
+                feature: "under".into(),
+                description: "Under".into(),
+                used: 10,
+                included: Some(500),
+                unit_price: 100,
+            },
         ];
         let lines = renewal_lines(&items, 2, &overages);
         assert_eq!(lines.len(), 4);
         assert_eq!(lines[0].amount, 100_000);
         assert_eq!(lines[0].description, "Pro × 2 periods");
         assert_eq!(lines[1].amount, 6_000);
-        assert_eq!((lines[2].kind, lines[2].quantity, lines[2].amount), (LineKind::Overage, 120, 12_000));
+        assert_eq!(
+            (lines[2].kind, lines[2].quantity, lines[2].amount),
+            (LineKind::Overage, 120, 12_000)
+        );
         assert_eq!((lines[3].kind, lines[3].amount), (LineKind::Metered, 200));
         let (subtotal, discount, total) = totals(&lines);
         assert_eq!((subtotal, discount, total), (118_200, 0, 118_200));
@@ -246,7 +319,12 @@ mod tests {
         with_discount.push(percent_discount(subtotal, 10, "Promo"));
         assert_eq!(totals(&with_discount), (118_200, 11_820, 106_380));
         // Credits never make a negative total.
-        let credit = vec![InvoiceLine::amount(LineKind::Proration, "credit", None, -500)];
+        let credit = vec![InvoiceLine::amount(
+            LineKind::Proration,
+            "credit",
+            None,
+            -500,
+        )];
         assert_eq!(totals(&credit), (0, 500, 0));
     }
 }

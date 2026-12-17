@@ -31,7 +31,10 @@ pub(crate) fn validate(config: &SubscriptionsConfig) -> laravel::Result<()> {
         config.table(table)?;
     }
     if config.table_prefix.len() > 40 {
-        return Err(SubscriptionError::Config("the table prefix is longer than 40 characters".into()).into());
+        return Err(SubscriptionError::Config(
+            "the table prefix is longer than 40 characters".into(),
+        )
+        .into());
     }
     Ok(())
 }
