@@ -1,0 +1,523 @@
+# laravel-rust-subscriptions
+
+Plans, quotas, feature gating, trials, billing and content access for
+[Laravel Rust](https://crates.io/crates/laravel-rust) applications.
+
+## Overview
+
+`subscriptions` answers three questions for any subscriber (a tenant, a user, a student, a team):
+
+1. **What may it do?** Features are defined in the database. Each is a boolean switch, a limit, a
+   consumable counter or a metered value, with its own reset period and overage rule. Plans,
+   add-ons, overrides and trials grant features. One resolver decides for every caller:
+   middleware, the frontend snapshot, content gates and commands.
+2. **What should it see?** Each feature has a display policy. `hidden` features are not shown.
+   `locked_teaser` features are shown with a lock and an upsell to the plan that unlocks them.
+   `visible_disabled` features are shown greyed out. Showing a feature never grants it.
+3. **What does it owe?** Subscriptions move through trial, active, grace (`past_due`), suspension
+   and expiry. Renewals write invoices, a payment gateway trait charges them, and a scheduled job
+   sends reminders once per stage.
+
+Nothing assumes tenants or SaaS. Subscriber types are plain strings, and plans can be scoped to
+types and audiences. Slots let one subscriber hold several subscriptions, so the same crate sells
+platform plans to tenants and course subscriptions to students. It also gates items inside a
+course: drip, scheduled release, per-item grants and custom conditions.
+
+Main points:
+
+- Fails closed. Unknown features, missing subscriptions and unknown conditions deny.
+- Consumption is atomic. One conditional `UPDATE` checks and increments, so racing requests never
+  exceed a `block` limit. Idempotency keys make retries count once.
+- State comes from dates. A subscription whose period ended is not entitled, even if the job
+  hasn't run yet.
+- Events and cache invalidation run after the commit. A payment gateway is never called inside a
+  transaction.
+- Supports PostgreSQL, SQLite and MySQL.
+- Optional integrations with `laravel-rust-tenants` (tenants as subscribers, tenant types as
+  audiences, central and per-tenant realms) and with the money crate (currencies and
+  `Money`-typed prices and invoices).
+
+## Install
+
+```toml
+[dependencies]
+laravel-rust = "=0.3.0"
+laravel-rust-subscriptions = { version = "0.1", features = ["postgres"] }
+```
+
+| Feature | What it adds |
+| --- | --- |
+| `postgres` (default), `sqlite`, `mysql` | Database drivers |
+| `tenancy` | `laravel-rust-tenants` 0.4: tenants as subscribers, realms, `process_tenants` |
+| `money` | The money crate: currency validation and `Money`-typed prices and invoices |
+
+Register the provider. It adds the service, the migrations and the console commands:
+
+```rust
+use subscriptions::provider::SubscriptionsServiceProvider;
+
+laravel::Application::configure()
+    .with_providers(|providers| {
+        providers.add(SubscriptionsServiceProvider::new().configure(|builder| {
+            builder
+                .gateway(MyGateway::new())
+                .meter("active_students", ActiveStudents)
+        }));
+    })
+```
+
+Then run `migrate`. The tables are prefixed `subs_` by default.
+
+Schedule the job in your application. The package doesn't schedule anything by itself:
+
+```rust
+schedule.command("subscriptions:process").hourly();
+```
+
+### Configuration
+
+`SubscriptionsConfig::from_env` reads these environment variables:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SUBSCRIPTIONS_REALM` | `default` | Where the tables live: `default`, `central` or `tenant` (with `tenancy`), or a connection name |
+| `SUBSCRIPTIONS_CONNECTION` | | A named connection (same as `SUBSCRIPTIONS_REALM=<name>`) |
+| `SUBSCRIPTIONS_TABLE_PREFIX` | `subs_` | Table prefix |
+| `SUBSCRIPTIONS_TIMEZONE` | `UTC` | The timezone that day and month boundaries are computed in |
+| `SUBSCRIPTIONS_TRIALS` | `true` | The global switch for trials |
+| `SUBSCRIPTIONS_TRIAL_DAYS` | `0` | Trial length for plans that don't set one |
+| `SUBSCRIPTIONS_GRACE_DAYS` | `5` | Days in `past_due` before suspension |
+| `SUBSCRIPTIONS_SUSPEND_DAYS` | `30` | Days suspended before expiry |
+| `SUBSCRIPTIONS_CACHE`, `_CACHE_STORE`, `_CACHE_TTL` | on, default store, 300 s | Caching of the catalog and of entitlement facts |
+
+Other settings are fields of `SubscriptionsConfig`, which you set in code:
+
+- reminder days: `renewal_reminder_days` `[7, 3, 1]`, `trial_reminder_days` `[3, 1]`,
+  `dunning_days` `[0, 3]`
+- `fallback_plans` per subscriber type
+- `auto_renew`
+- `max_periods` (36)
+- `invoice_prefix` (`SUB-`)
+- the HTTP statuses
+
+## Quick start
+
+```rust
+use subscriptions::model::*;
+use subscriptions::subscribing::{PaymentDetails, SubscribeOptions};
+use subscriptions::{Subscriber, Subscriptions};
+
+let subs = Subscriptions::current().await?;
+
+// Features.
+subs.define_feature(Feature::new("students", FeatureKind::Limit)).await?;
+subs.define_feature(
+    Feature::new("reports", FeatureKind::Boolean)
+        .display(Display::LockedTeaser)
+        .upsell("pro"),
+).await?;
+
+// A plan with a price, a trial and features.
+subs.create_plan(Plan::new("pro").for_types(["tenant"]).all_audiences().trial_days(14)).await?;
+subs.add_price("pro", Price::recurring(100_000, "EGP", IntervalUnit::Month, 1).default_price()).await?;
+subs.set_plan_feature("pro", "students", PlanFeature::limit(500)).await?;
+subs.set_plan_feature("pro", "reports", PlanFeature::enabled()).await?;
+
+// Subscribe (starts the 14-day trial), then check.
+let tenant = Subscriber::new("tenant", 42);
+subs.subscribe(&tenant, "pro", SubscribeOptions::new()).await?;
+assert!(subs.can(&tenant, "reports").await);
+assert_eq!(subs.remaining(&tenant, "students").await?, Some(500));
+
+// Later: the payment webhook converts the trial in place (idempotent on the reference).
+subs.subscribe(&tenant, "pro", SubscribeOptions::new().paid(PaymentDetails::new("txn_123"))).await?;
+```
+
+## Features
+
+### Subscribers
+
+A subscriber is `(type, id)`. Implement `AsSubscriber` for your own models:
+
+```rust
+impl subscriptions::AsSubscriber for Student {
+    fn subscriber(&self) -> subscriptions::Subscriber {
+        subscriptions::Subscriber::new("student", self.id)
+    }
+}
+```
+
+With the `tenancy` feature, `tenancy::Tenant` already implements it as `("tenant", id)`, and
+`integrations::tenancy::current_tenant()` returns the tenant the request runs in.
+
+### The catalog: categories, plans, prices, versions and add-ons
+
+```rust
+let schools = subs.save_category(Category::new("schools").name("en", "Schools").icon("school")).await?;
+
+subs.create_plan(
+    Plan::new("school")
+        .name("en", "School").name("ar", "مدرسة")
+        .category(schools.id)
+        .for_types(["tenant"])          // which subscriber types may hold it
+        .audiences(["school"])          // which audiences see it (an empty list offers it to no one)
+        .featured()
+        .trial_days(14)
+        .shared_trial("platform")       // one trial across every plan of this scope
+        .grace_days(7),                 // overrides the global grace period
+).await?;
+
+// Several prices per plan: intervals and currencies, with an optional compare-at "was" price.
+subs.add_price("school", Price::recurring(70_000, "EGP", IntervalUnit::Month, 1).default_price()).await?;
+subs.add_price("school", Price::recurring(700_000, "EGP", IntervalUnit::Year, 1).compare_at(840_000)).await?;
+subs.add_price("school", Price::recurring(2_500, "USD", IntervalUnit::Month, 1)).await?;
+subs.add_price("lifetime-pack", Price::lifetime(1_000_000, "EGP")).await?;
+
+// Visibility: unlisted plans are sold by direct link; private plans go to named subscribers only.
+subs.create_plan(Plan::new("partner").for_types(["tenant"]).all_audiences().unlisted()).await?;
+subs.create_plan(Plan::new("acme").for_types(["tenant"]).private_to(Subscriber::new("tenant", 7))).await?;
+
+// Versions and grandfathering: a copy keyed `school@2` with the same prices and features; edit it,
+// then only it is offered. Existing subscribers keep v1 until moved with change_plan.
+let v2 = subs.publish_version("school").await?;
+subs.set_plan_feature(&v2.key, "students", PlanFeature::limit(800)).await?;
+
+// Add-ons are plans too, bought on top of a subscription; their features are multiplied by quantity.
+subs.create_plan(Plan::new("seats").addon().for_types(["tenant"]).all_audiences()).await?;
+subs.set_plan_feature("seats", "students", PlanFeature::limit(50)).await?;
+subs.add_addon(subscription_id, "seats", 3).await?;      // +150 students
+
+// What a subscriber can buy, with prices and feature lists for a pricing page.
+let offers = subs.offers(&tenant, false).await?;
+```
+
+To decide audiences yourself, register an `AudienceResolver` with `builder.audiences(..)`. With
+`tenancy`, a tenant's `tenant_type` is its audience by default.
+
+### Features: kinds, resets, overage and thresholds
+
+| Kind | Meaning | Example |
+| --- | --- | --- |
+| `Boolean` | On or off | `reports` |
+| `Limit` | A ceiling on a count the application owns (`set_usage` or a meter) | `students` |
+| `Consumable` | A counter that `consume` increments and that resets | `ai_credits` monthly |
+| `Metered` | Usage that is recorded and billed, with no ceiling | `storage` GB |
+
+```rust
+subs.define_feature(
+    Feature::new("ai_credits", FeatureKind::Consumable)
+        .reset(ResetPeriod::Monthly)        // never, daily, weekly, monthly, yearly, billing_cycle
+        .overage(Overage::Block)            // block, soft (allow and flag), allow_and_bill
+        .thresholds([80, 100])              // UsageThresholdReached, once per period each
+        .display(Display::VisibleDisabled)
+        .trial_uses(3),                     // a feature trial of three uses
+).await?;
+subs.define_feature(Feature::new("support", FeatureKind::Boolean).always_available()).await?; // every state, even expired
+subs.define_feature(Feature::new("profile", FeatureKind::Boolean).every_plan()).await?;       // any entitled plan
+
+// The plan decides the amount, and may override the reset period, overage rule, display and unit price.
+subs.set_plan_feature("pro", "ai_credits",
+    PlanFeature::limit(1_000).overage(Overage::AllowAndBill).unit_price(5)).await?;
+subs.set_plan_feature("basic", "reports", PlanFeature::disabled().display(Display::LockedTeaser)).await?;
+```
+
+Limits from several sources add up: subscriptions in other slots, add-ons multiplied by their
+quantity, overrides and trials. An unlimited source makes the total unlimited, and a `set`
+override replaces the total.
+
+### Checking and consuming
+
+```rust
+subs.can(&tenant, "reports").await;                     // bool; denies on any error
+subs.remaining(&tenant, "students").await?;             // None = unlimited, Some(0) = not entitled
+let decision = subs.check(&tenant, "ai_credits").await?;
+// decision.allowed, reason, source, limit, used, remaining, resets_at, over, display, visible,
+// upsell (the plan to buy), trial (an available feature trial), on_trial
+
+subs.check_amount(&tenant, "students", 25).await?;      // room for 25 more?
+subs.consume(&tenant, "ai_credits", 10, Some("job-981")).await?;   // atomic; QuotaExceeded error
+let d = subs.try_consume(&tenant, "ai_credits", 10, None).await?;  // returns a Decision instead
+subs.release(&tenant, "ai_credits", 10).await?;         // give units back (never below zero)
+subs.set_usage(&tenant, "students", 312).await?;        // limit features the application counts
+subs.usage(&tenant, "ai_credits").await?;
+subs.usage_history(&tenant).await?;                     // (feature, period, used)
+```
+
+A **meter** measures a value the application already owns, for limit checks and metered billing.
+For example, active students are those who watched 5 hours, paid or attended:
+
+```rust
+builder.meter("students", |subscriber: Subscriber, window: Window| async move {
+    active_students(&subscriber, window.start, window.end).await
+});
+```
+
+### Overrides (per-subscriber grants)
+
+```rust
+use subscriptions::entitlements::OverrideGrant;
+
+subs.grant(&tenant, "reports", OverrideGrant::enable().for_days(14).reason("pilot")).await?;
+subs.grant(&tenant, "students", OverrideGrant::add(100)).await?;     // +100 on top of the plan
+subs.grant(&tenant, "students", OverrideGrant::set(20)).await?;      // exactly 20
+subs.grant(&tenant, "ai_credits", OverrideGrant::unlimited()).await?;
+let off = subs.grant(&tenant, "exports", OverrideGrant::disable()).await?;  // wins over everything
+subs.revoke(&tenant, off.id).await?;
+subs.overrides(&tenant).await?;
+```
+
+Overrides invalidate the subscriber's cached facts after the write commits.
+
+### Trials
+
+- **Plan trials.** `Plan::trial_days(n)` (0 means none; `None` uses the configured default).
+  There is one trial per subscriber and trial scope, which is the plan family or a
+  `shared_trial` scope. `SubscribeOptions::trial(TrialChoice::Skip | Require | Auto)` controls
+  it. Paying converts the trial in place. An unpaid trial end either expires at once or enters
+  grace (`Plan::trial_end(TrialEndBehavior::Grace)`).
+- **Feature trials.** `Feature::trial_days(n)` and/or `trial_uses(n)`, once per subscriber and
+  feature. Denied decisions advertise them (`decision.trial.available`).
+
+```rust
+subs.start_feature_trial(&tenant, "ai_grading").await?;
+```
+
+### Lifecycle
+
+```rust
+let s = subs.subscribe(&tenant, "pro", SubscribeOptions::new()
+    .price(price_id).currency("USD").quantity(5).slot("default")
+    .paid(PaymentDetails::new("txn_1").method("card"))     // or .charge() through the gateway, .comped()
+    .actor("admin:3")).await?;
+
+subs.change_plan(id, "enterprise", ChangeOptions::now()).await?;        // prorated credit and charge
+subs.change_plan(id, "basic", ChangeOptions::at_period_end()).await?;   // scheduled downgrade
+subs.cancel(id, false, Some("too expensive")).await?;   // at the period end; `true` cancels now
+subs.resume(id).await?;
+subs.pause(id, Some(resume_at)).await?;   subs.unpause(id).await?;     // the period end moves
+subs.suspend(id, Some("abuse")).await?;   subs.unsuspend(id).await?;
+subs.extend(id, 10, Some("goodwill")).await?;
+subs.set_quantity(id, 8).await?;
+subs.ensure_subscription(&tenant).await?;               // materialize the fallback plan
+```
+
+States: `trialing`, `active`, `canceled` (until the period end), `past_due` (grace), `suspended`,
+`paused` and `expired`. They are derived from the stored dates at read time. The status column is
+only a cache that the job persists. `subscription.state` carries whole-day counters
+(`days_remaining`, `trial_days_remaining`, `grace_days_remaining`).
+
+There is one current subscription per subscriber and slot, enforced by a unique key. Use slots
+for per-course subscriptions: `.slot("course:7")`.
+
+### The scheduled job
+
+`subscriptions:process`, or `subs.process(dry_run)`, does the following for each subscription:
+
+1. Resumes finished pauses.
+2. Applies scheduled changes to free or comped plans.
+3. Renews comped subscriptions.
+4. Writes one renewal invoice per period, and charges it when a gateway is registered.
+5. Persists status changes and emits `TrialExpired`, `EnteredGracePeriod`, `SubscriptionSuspended`
+   and `SubscriptionExpired`.
+6. Sends trial, renewal and dunning reminders once per stage. Stages only move forward.
+
+With `--dry-run` it reports what it would do and writes nothing. With `tenancy`,
+`subscriptions:process --tenants [--type school]`, or `subs.process_tenants(..)`, runs the job
+inside every tenant.
+
+### Billing
+
+```rust
+let preview = subs.preview_renewal(id, 3).await?;   // same lines and eligibility, nothing written
+let renewal = subs.renew(id, 3, true).await?;       // one invoice per period; `true` charges it
+subs.pay_invoice(renewal.invoice.id, PaymentDetails::new("webhook-77")).await?; // idempotent
+subs.void_invoice(invoice_id).await?;               // the period can then be invoiced again
+subs.set_discount(id, Some(10), Some("Partner")).await?;  // a standing 10 % discount line
+subs.invoices(&tenant).await?;   subs.payments(invoice_id).await?;
+```
+
+Invoice lines are `plan`, `addon`, `proration`, `overage` (`allow_and_bill` usage over the limit
+× unit price), `metered`, `discount` and `adjustment`. Amounts are in minor units, and the lines
+sum exactly to the total. Invoices and payments are append-only, and comped subscriptions are
+never marked as paid. A payment below the total is refused.
+
+The payment gateway is a trait, so any provider fits (EgyPay, Paymob, Stripe). A closure works
+too:
+
+```rust
+builder.gateway(|invoice: Invoice| async move {
+    let link = egypay.create_payment(invoice.total, &invoice.currency, &invoice.number).await?;
+    Ok(ChargeOutcome::Pending { url: Some(link) })    // or Paid { reference, method } / Failed { message }
+});
+```
+
+### Content gating (courses, lessons, anything)
+
+```rust
+use subscriptions::model::{GatedItem, Requirement};
+
+subs.gate(GatedItem::new("course", 7, Requirement::plans(["course-7"]))).await?;
+subs.gate(GatedItem::new("lesson", 71, Requirement::plans(["course-7"])).free_preview()).await?;
+subs.gate(GatedItem::new("lesson", 72, Requirement::plans(["course-7"])).drip_days(7)).await?;
+subs.gate(GatedItem::new("lesson", 74, Requirement::plans(["course-7"])).access_days(30)).await?;
+subs.gate(GatedItem::new("exam", 73, Requirement::feature("exams"))).await?;
+subs.gate(GatedItem::new("lesson", 80, Requirement::Free).unlock_at(release)).await?;
+subs.gate(GatedItem::new("lesson", 81, Requirement::any()).condition("finished_previous")).await?;
+
+let access = subs.access(&student, "lesson", "72").await?;
+// access.action: access | preview | enroll | renew | locked | coming_soon
+// plus allowed, reason, unlocks_at, expires_at, required_plans, upsell
+
+subs.grant_item(&student, "course", "7", Some(until), Some("scholarship")).await?;
+subs.lock_item(&student, "lesson", "81", None, Some("cheating")).await?;
+subs.clear_item_overrides(&student, "lesson", "81").await?;
+```
+
+Conditions are closures registered by name with `builder.condition(name, ..)`. They return
+`None` to allow, or `Some(reason)` to lock. Unknown conditions lock. Access follows the
+subscription's current period, so a renewal extends it.
+
+Plans can run a closed set of **actions** once on activation: `PlanAction::GrantItem`,
+`GrantFeature` and `Dispatch`. `Dispatch` is a named event that your listener handles, such as
+sending a welcome pack.
+
+### HTTP middleware and the snapshot endpoint
+
+```rust
+use subscriptions::http::*;
+
+route.middleware(RequireFeature::new("reports")).group(|route| { /* … */ });
+route.middleware(RequireFeature::new("students").amount(25)).group(|route| { /* imports */ });
+route.middleware(ConsumeFeature::new("ai_credits", 1)).group(|route| { /* AI calls */ });
+route.middleware(RequireSubscription::new().plans(["pro", "enterprise"])).group(|route| { /* … */ });
+route.middleware(ResolveSubscriber::new()).group(|route| {
+    route.get("/api/entitlements", snapshot_handler);
+});
+```
+
+By default the subscriber is the signed-in user as `("user", id)`. You can change it:
+
+- `.users("student")` keeps the signed-in user but changes the type.
+- `.resolver(FromRequest(|request| ..))` reads the subscriber from the request.
+- With `tenancy`, `.resolver(CurrentTenant)` uses the tenant the request runs in.
+
+A subscriber stored in the request by an earlier middleware takes priority.
+
+`ConsumeFeature` gives the units back when the response status is 400 or above. When the request
+sends an `Idempotency-Key` header, retries count once.
+
+Denials share one envelope:
+
+```json
+{ "success": false, "message": "…",
+  "data": { "code": "QUOTA_EXCEEDED", "reason": "quota_exceeded", "feature": "ai_credits",
+            "limit": 50, "used": 50, "remaining": 0, "requested": 1, "resets_at": "…",
+            "display": "visible_disabled", "upsell": { "family": "pro", "amount": 100000, … },
+            "trial": { "available": false, … }, "lifecycle": { "status": "active", … } } }
+```
+
+| Code | Status | When |
+| --- | --- | --- |
+| `FEATURE_LOCKED` | 403 | The plan doesn't include the feature, or it is disabled |
+| `QUOTA_EXCEEDED` | 429 | The limit is used up |
+| `SUBSCRIPTION_REQUIRED` | 403 | No subscription, or not one of the required plans |
+| `SUBSCRIPTION_INACTIVE` | 423 | Suspended, paused, or past its grace period |
+| `SUBSCRIBER_UNKNOWN` | 401 | No subscriber could be resolved |
+
+The statuses are configurable, and a denial is never a 402. To turn package errors such as
+`QuotaExceeded` from `consume` into the same envelope inside your handlers, use
+`error_response(&service, &error)`.
+
+The snapshot (`subs.snapshot(&subscriber)`) lists the subscriptions, the lifecycle, a decision
+for every visible feature (locked teasers included, hidden features omitted), `enabled_features`
+and a `feature_map` for the frontend.
+
+### Events and audit trail
+
+The package emits these events after the write commits:
+
+- `SubscriptionCreated`, `TrialStarted`, `TrialConverted`, `TrialEnding`, `TrialExpired`
+- `SubscriptionRenewed`, `RenewalFailed`, `PlanChanged`, `PlanChangeScheduled`
+- `SubscriptionCanceled`, `SubscriptionResumed`, `SubscriptionPaused`, `SubscriptionUnpaused`
+- `EnteredGracePeriod`, `DunningReminder`, `RenewalReminder`
+- `SubscriptionSuspended`, `SubscriptionExpired`, `SubscriptionReactivated`,
+  `SubscriptionExtended`, `SubscriptionUpdated`
+- `InvoiceCreated`, `InvoicePaid`
+- `UsageThresholdReached`, `FeatureTrialStarted`, `OverrideChanged`, `PlanActionDispatched`
+
+All of them arrive as `SubscriptionEvent`:
+
+```rust
+.with_events(|events, _| {
+    events.listen(async |event: laravel::events::Event<subscriptions::events::SubscriptionEvent>| {
+        // event.kind, subscriber, subscription_id, from/to status, data
+        Ok(())
+    });
+})
+```
+
+Every event is also written to the audit trail: `subs.audit(&subscriber)` and
+`subs.history(&subscriber)`.
+
+### Console commands
+
+| Command | What it does |
+| --- | --- |
+| `subscriptions:process [--dry-run] [--tenants [--type T]]` | The scheduled job |
+| `subscriptions:show <type> <id> [--json]` | A subscriber's subscriptions and entitlement snapshot |
+| `subscriptions:plans [--all]` | The catalog |
+| `subscriptions:prune-usage [--days 400]` | Drop old usage periods |
+
+### Tenancy and money integrations
+
+- **`tenancy` feature:**
+  - `Realm::Central` keeps the platform's subscriptions of tenants in the central database, even
+    for calls made inside a tenant.
+  - `Realm::Tenant` keeps a tenant's own plans for its students in the tenant's database. Add
+    `subscriptions::migrations::all()` to the tenant migrations and use `without_migrations()`
+    on the provider.
+  - `process_tenants` runs the job per tenant.
+- **`money` feature:**
+  - `add_price` rejects unknown currency codes.
+  - Prices offer `price.money()`, `compare_at_money()`, `convert(&converter, "USD")` and
+    `format(Locale::Ar)`.
+  - Invoices offer `invoice.total_money()`, `line_money()` and `verify_totals()`.
+
+## Laravel / PHP mapping
+
+| Laravel / PHP | laravel-rust-subscriptions |
+| --- | --- |
+| Cashier `$user->subscribed('default')` | `subs.subscription_in(&user, "default").await?` / `RequireSubscription` |
+| Cashier `onTrial()`, `onGracePeriod()`, `canceled()`, `ended()` | `view.state.on_trial`, `in_grace`, `status() == Canceled`, `status().is_ended()` |
+| Cashier `swap('pro')` / `swapAndInvoice` | `change_plan(id, "pro", ChangeOptions::now())` |
+| Cashier `cancel()` / `cancelNow()` / `resume()` | `cancel(id, false, ..)` / `cancel(id, true, ..)` / `resume(id)` |
+| Cashier `incrementQuantity()` | `set_quantity(id, n)` |
+| Cashier webhooks (idempotent) | `pay_invoice(id, PaymentDetails::new(reference))` |
+| Pennant `Feature::active('reports')` | `subs.can(&subscriber, "reports").await` |
+| Pennant `Feature::for($team)` | Any `Subscriber::new("team", id)` |
+| Pennant `@feature` + shared props | `snapshot_handler` / `subs.snapshot(..)` |
+| laravel-subscriptions `canConsume` / `recordFeatureUsage` | `check_amount` / `consume` |
+| soulbscription feature tickets | `grant(.., OverrideGrant::add(n).for_days(d))` |
+| `resettable_period`, `resettable_interval` | `Feature::reset(ResetPeriod::Monthly)` |
+| `abort(403)` in a gate | `RequireFeature` middleware (structured denial) |
+| Scheduled `subscriptions:check` command | `subscriptions:process` (schedule it hourly) |
+| Model observers on subscription changes | Listeners on `SubscriptionEvent` |
+| `config/subscriptions.php` | `SubscriptionsConfig` / `SUBSCRIPTIONS_*` env |
+
+## Testing
+
+```sh
+cargo test --all-features
+```
+
+Every integration test runs on SQLite, and also on PostgreSQL when `psql` can reach it.
+
+| Variable | Effect |
+| --- | --- |
+| `SUBSCRIPTIONS_TEST_POSTGRES_URL` | The PostgreSQL server (default `postgres://$USER@127.0.0.1:5432`) |
+| `SUBSCRIPTIONS_TEST_STRICT=1` | Fail instead of skipping when PostgreSQL isn't reachable |
+| `SUBSCRIPTIONS_TEST_SKIP_POSTGRES=1` | Run on SQLite only |
+
+## License
+
+MIT
