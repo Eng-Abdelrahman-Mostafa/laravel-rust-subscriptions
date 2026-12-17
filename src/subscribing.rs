@@ -13,7 +13,7 @@ use crate::model::{
     FeatureOverride, InvoiceLine, ItemEffect, ItemOverride, LineKind, Plan, PlanAction, PlanKind,
     Price, Status, Subscription, SubscriptionAddon, TrialEndBehavior,
 };
-use crate::period::{Interval, add_days, add_seconds};
+use crate::period::{add_days, add_seconds};
 use crate::pricing::prorate;
 use crate::service::{Catalog, ChargeOutcome, Outbox, Subscriptions};
 use crate::subscriber::Subscriber;
@@ -1490,10 +1490,5 @@ impl Subscriptions {
                 _ => Err(error),
             },
         }
-    }
-
-    /// The interval of a subscription's price (`None` without a price).
-    pub(crate) fn interval_of(catalog: &Catalog, subscription: &Subscription) -> Option<Interval> {
-        subscription.price_id.and_then(|id| catalog.price(id)).map(Price::interval)
     }
 }

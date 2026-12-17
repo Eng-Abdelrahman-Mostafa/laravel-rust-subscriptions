@@ -109,10 +109,6 @@ impl Store {
         query.select().await
     }
 
-    async fn run_one(&self, connection: &Connection, statement: Statement) -> Result<Option<Row>> {
-        Ok(self.run_select(connection, statement).await?.into_iter().next())
-    }
-
     async fn run_update(&self, connection: &Connection, statement: Statement) -> Result<u64> {
         let (sql, bindings) = statement.into_parts();
         let mut query = connection.query(sql);
@@ -393,19 +389,6 @@ impl Store {
             .transpose()
     }
 
-    pub(crate) async fn plans_by_ids(&self, connection: &Connection, ids: &[i64]) -> Result<Vec<Plan>> {
-        self.select(
-            connection,
-            "plans",
-            vec![Cond::In("id", ids.iter().map(|id| int(Some(*id))).collect())],
-            "id",
-        )
-        .await?
-        .iter()
-        .map(decode_plan)
-        .collect()
-    }
-
     pub(crate) async fn latest_plan(&self, connection: &Connection, family: &str) -> Result<Option<Plan>> {
         Ok(self
             .select(
@@ -498,14 +481,6 @@ impl Store {
         .iter()
         .map(decode_price)
         .collect()
-    }
-
-    pub(crate) async fn price_by_id(&self, connection: &Connection, id: i64) -> Result<Option<Price>> {
-        self.select_one(connection, "prices", vec![Cond::Eq("id", int(Some(id)))])
-            .await?
-            .as_ref()
-            .map(decode_price)
-            .transpose()
     }
 
     fn feature_columns(driver: Driver, feature: &Feature, now: Timestamp) -> Result<Vec<(&'static str, Value<'static>)>> {

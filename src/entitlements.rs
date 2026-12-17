@@ -778,6 +778,26 @@ impl Subscriptions {
         })
     }
 
+    /// Every usage counter of the subscriber: `(feature key, period key, used)`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn usage_history(&self, subscriber: &Subscriber) -> Result<Vec<(String, String, i64)>> {
+        let catalog = self.catalog().await?;
+        let connection = self.connection().await?;
+        Ok(self
+            .store()
+            .usage_rows(&connection, subscriber)
+            .await?
+            .into_iter()
+            .filter_map(|(feature_id, period, used)| {
+                let feature = catalog.features.iter().find(|f| f.id == feature_id)?;
+                Some((feature.key.clone(), period, used))
+            })
+            .collect())
+    }
+
     /// Whether the subscriber has an entitled subscription (in `slot`, or any slot).
     ///
     /// # Errors

@@ -774,6 +774,8 @@ impl Subscriptions {
         if price.currency.len() != 3 || !price.currency.chars().all(|c| c.is_ascii_alphabetic()) {
             return Err(SubscriptionError::Invalid(format!("`{}` is not a currency code", price.currency)).into());
         }
+        #[cfg(feature = "money")]
+        crate::integrations::money::validate_currency(&price.currency)?;
         self.write(async |connection, outbox| {
             let store = self.store();
             let plan = store
