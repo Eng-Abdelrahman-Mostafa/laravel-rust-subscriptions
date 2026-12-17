@@ -242,6 +242,44 @@ async fn concurrent_consumption_never_exceeds_a_block_limit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn racing_retries_of_one_request_count_once() {
+    // The same idempotency key from racing tasks: one unit counted, every retry allowed, and no
+    // deadlock surfaces as an error (MySQL cancels some of the racing transactions; they rerun).
+    common::run(
+        "ent_race_idem",
+        common::config(),
+        |b| b,
+        async |app, subs| {
+            common::seed(&subs).await;
+            let tenant = common::tenant(1);
+            subs.subscribe(&tenant, "basic", SubscribeOptions::new().comped())
+                .await
+                .unwrap();
+            let app = std::sync::Arc::new(app.clone());
+            let mut tasks = Vec::new();
+            for _ in 0..12 {
+                let app = std::sync::Arc::clone(&app);
+                let subs = subs.clone();
+                let tenant = tenant.clone();
+                tasks.push(tokio::spawn(async move {
+                    app.scope(async || {
+                        subs.try_consume(&tenant, "ai_credits", 1, Some("request-1"))
+                            .await
+                            .map(|d| d.allowed)
+                    })
+                    .await
+                }));
+            }
+            for task in tasks {
+                assert!(task.await.unwrap().expect("a racing retry failed"));
+            }
+            assert_eq!(subs.usage(&tenant, "ai_credits").await.unwrap(), 1);
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn overage_rules_and_thresholds() {
     common::run(
         "ent_overage",
