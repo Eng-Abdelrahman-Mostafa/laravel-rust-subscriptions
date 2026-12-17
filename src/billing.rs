@@ -233,7 +233,9 @@ impl Subscriptions {
             if plan_id != subscription.plan_id {
                 subscription.plan_id = plan_id;
                 if let Some(plan) = catalog.plan_by_id(plan_id) {
-                    subscription.grace_days = plan.grace_days.unwrap_or(self.config().grace_days);
+                    subscription.grace_days = plan
+                        .grace_days
+                        .unwrap_or(self.effective_config().grace_days);
                 }
             }
             subscription.price_id = invoice.metadata.get("price_id").and_then(Json::as_i64);
@@ -399,18 +401,21 @@ impl Subscriptions {
         invoice_id: i64,
         payment: PaymentDetails,
     ) -> Result<PaymentApplied> {
-        let catalog = self.load_catalog().await?;
-        self.write(async |connection, outbox| {
-            let invoice = self
-                .store()
-                .invoice(connection, invoice_id)
-                .await?
-                .ok_or(SubscriptionError::InvoiceNotFound(invoice_id))?;
-            let (invoice, applied) = self
-                .apply_payment(connection, outbox, &catalog, invoice, payment)
-                .await?;
-            outbox.touch(&invoice.subscriber);
-            Ok(PaymentApplied { invoice, applied })
+        self.enter(async move {
+            let catalog = self.load_catalog().await?;
+            self.write(async |connection, outbox| {
+                let invoice = self
+                    .store()
+                    .invoice(connection, invoice_id)
+                    .await?
+                    .ok_or(SubscriptionError::InvoiceNotFound(invoice_id))?;
+                let (invoice, applied) = self
+                    .apply_payment(connection, outbox, &catalog, invoice, payment)
+                    .await?;
+                outbox.touch(&invoice.subscriber);
+                Ok(PaymentApplied { invoice, applied })
+            })
+            .await
         })
         .await
     }
@@ -422,38 +427,41 @@ impl Subscriptions {
     ///
     /// Fails unless the invoice is open.
     pub async fn void_invoice(&self, invoice_id: i64) -> Result<Invoice> {
-        self.write(async |connection, _outbox| {
-            let existing = self
-                .store()
-                .invoice(connection, invoice_id)
-                .await?
-                .ok_or(SubscriptionError::InvoiceNotFound(invoice_id))?;
-            let released = existing
-                .idempotency_key
-                .as_deref()
-                .map(|key| format!("{key}#void:{invoice_id}"));
-            if !self
-                .store()
-                .transition_invoice(
-                    connection,
-                    invoice_id,
-                    InvoiceStatus::Open,
-                    InvoiceStatus::Void,
-                    vec![("idempotency_key", crate::sql::text(released.as_deref()))],
-                    Self::now(),
-                )
-                .await?
-            {
-                return Err(SubscriptionError::InvalidState {
-                    action: "void",
-                    status: "not open".into(),
+        self.enter(async move {
+            self.write(async |connection, _outbox| {
+                let existing = self
+                    .store()
+                    .invoice(connection, invoice_id)
+                    .await?
+                    .ok_or(SubscriptionError::InvoiceNotFound(invoice_id))?;
+                let released = existing
+                    .idempotency_key
+                    .as_deref()
+                    .map(|key| format!("{key}#void:{invoice_id}"));
+                if !self
+                    .store()
+                    .transition_invoice(
+                        connection,
+                        invoice_id,
+                        InvoiceStatus::Open,
+                        InvoiceStatus::Void,
+                        vec![("idempotency_key", crate::sql::text(released.as_deref()))],
+                        Self::now(),
+                    )
+                    .await?
+                {
+                    return Err(SubscriptionError::InvalidState {
+                        action: "void",
+                        status: "not open".into(),
+                    }
+                    .into());
                 }
-                .into());
-            }
-            self.store()
-                .invoice(connection, invoice_id)
-                .await?
-                .ok_or_else(|| SubscriptionError::InvoiceNotFound(invoice_id).into())
+                self.store()
+                    .invoice(connection, invoice_id)
+                    .await?
+                    .ok_or_else(|| SubscriptionError::InvoiceNotFound(invoice_id).into())
+            })
+            .await
         })
         .await
     }
@@ -464,11 +472,14 @@ impl Subscriptions {
     ///
     /// Fails when it doesn't exist.
     pub async fn invoice(&self, invoice_id: i64) -> Result<Invoice> {
-        let connection = self.connection().await?;
-        self.store()
-            .invoice(&connection, invoice_id)
-            .await?
-            .ok_or_else(|| SubscriptionError::InvoiceNotFound(invoice_id).into())
+        self.enter(async move {
+            let connection = self.connection().await?;
+            self.store()
+                .invoice(&connection, invoice_id)
+                .await?
+                .ok_or_else(|| SubscriptionError::InvoiceNotFound(invoice_id).into())
+        })
+        .await
     }
 
     /// The subscriber's invoices, newest first.
@@ -477,8 +488,11 @@ impl Subscriptions {
     ///
     /// Fails on a database error.
     pub async fn invoices(&self, subscriber: &Subscriber) -> Result<Vec<Invoice>> {
-        let connection = self.connection().await?;
-        self.store().invoices_of(&connection, subscriber).await
+        self.enter(async move {
+            let connection = self.connection().await?;
+            self.store().invoices_of(&connection, subscriber).await
+        })
+        .await
     }
 
     /// The payments of an invoice.
@@ -487,10 +501,13 @@ impl Subscriptions {
     ///
     /// Fails on a database error.
     pub async fn payments(&self, invoice_id: i64) -> Result<Vec<Payment>> {
-        let connection = self.connection().await?;
-        self.store()
-            .payments_of_invoice(&connection, invoice_id)
-            .await
+        self.enter(async move {
+            let connection = self.connection().await?;
+            self.store()
+                .payments_of_invoice(&connection, invoice_id)
+                .await
+        })
+        .await
     }
 
     /// The renewal invoice of a subscription for `periods` periods, without writing it: the plan
@@ -502,7 +519,7 @@ impl Subscriptions {
         subscription: &Subscription,
         periods: u32,
     ) -> Result<Invoice> {
-        let max = self.config().max_periods.max(1);
+        let max = self.effective_config().max_periods.max(1);
         if periods == 0 || periods > max {
             return Err(SubscriptionError::Invalid(format!("renew for 1 to {max} periods")).into());
         }
@@ -546,7 +563,7 @@ impl Subscriptions {
         if price.interval().is_lifetime() && periods > 1 {
             return Err(SubscriptionError::Invalid("a lifetime price is paid once".into()).into());
         }
-        let locale = &self.config().locale;
+        let locale = &self.effective_config().locale;
         let mut items = vec![PricedItem {
             kind: LineKind::Plan,
             key: plan.key.clone(),
@@ -667,7 +684,7 @@ impl Subscriptions {
             let window = window(
                 reset,
                 at,
-                &self.config().timezone,
+                &self.effective_config().timezone,
                 Some((subscription.period_start, state.period_end)),
             )?;
             let used = match self.meter(&feature.key) {
@@ -686,9 +703,12 @@ impl Subscriptions {
             };
             items.push(OverageItem {
                 feature: feature.key.clone(),
-                description: crate::model::translate(&feature.name, &self.config().locale)
-                    .unwrap_or(&feature.key)
-                    .to_owned(),
+                description: crate::model::translate(
+                    &feature.name,
+                    &self.effective_config().locale,
+                )
+                .unwrap_or(&feature.key)
+                .to_owned(),
                 used,
                 included: if metered {
                     settings.limit
@@ -708,10 +728,13 @@ impl Subscriptions {
     ///
     /// Fails like `renew`.
     pub async fn preview_renewal(&self, subscription_id: i64, periods: u32) -> Result<Invoice> {
-        let catalog = self.load_catalog().await?;
-        let connection = self.connection().await?;
-        let subscription = self.load_subscription(&connection, subscription_id).await?;
-        self.renewal_draft(&catalog, &subscription, periods).await
+        self.enter(async move {
+            let catalog = self.load_catalog().await?;
+            let connection = self.connection().await?;
+            let subscription = self.load_subscription(&connection, subscription_id).await?;
+            self.renewal_draft(&catalog, &subscription, periods).await
+        })
+        .await
     }
 
     /// Write the renewal invoice for the next `periods` periods (idempotent per subscription and
@@ -722,49 +745,52 @@ impl Subscriptions {
     ///
     /// Fails for an ended subscription, a plan no longer sold, or an invalid period count.
     pub async fn renew(&self, subscription_id: i64, periods: u32, charge: bool) -> Result<Renewal> {
-        let catalog = self.load_catalog().await?;
-        let invoice = self
-            .write(async |connection, outbox| {
-                let subscription = self.load_subscription(connection, subscription_id).await?;
-                let draft = self.renewal_draft(&catalog, &subscription, periods).await?;
-                let invoice = self
-                    .create_invoice(
-                        connection,
-                        outbox,
-                        &subscription,
-                        draft.lines,
-                        &draft.currency,
-                        "renewal",
-                        draft.periods,
-                        draft.idempotency_key,
-                        draft.metadata,
-                    )
-                    .await?;
-                if invoice.status == InvoiceStatus::Open && invoice.total == 0 {
-                    let reference = format!("free:{}", invoice.id);
-                    return Ok(self
-                        .apply_payment(
+        self.enter(async move {
+            let catalog = self.load_catalog().await?;
+            let invoice = self
+                .write(async |connection, outbox| {
+                    let subscription = self.load_subscription(connection, subscription_id).await?;
+                    let draft = self.renewal_draft(&catalog, &subscription, periods).await?;
+                    let invoice = self
+                        .create_invoice(
                             connection,
                             outbox,
-                            &catalog,
-                            invoice,
-                            PaymentDetails::new(reference).method("free"),
+                            &subscription,
+                            draft.lines,
+                            &draft.currency,
+                            "renewal",
+                            draft.periods,
+                            draft.idempotency_key,
+                            draft.metadata,
                         )
-                        .await?
-                        .0);
-                }
-                Ok(invoice)
+                        .await?;
+                    if invoice.status == InvoiceStatus::Open && invoice.total == 0 {
+                        let reference = format!("free:{}", invoice.id);
+                        return Ok(self
+                            .apply_payment(
+                                connection,
+                                outbox,
+                                &catalog,
+                                invoice,
+                                PaymentDetails::new(reference).method("free"),
+                            )
+                            .await?
+                            .0);
+                    }
+                    Ok(invoice)
+                })
+                .await?;
+            let outcome = if charge && invoice.status == InvoiceStatus::Open {
+                self.charge_invoice(invoice.id).await?
+            } else {
+                None
+            };
+            Ok(Renewal {
+                invoice: self.invoice(invoice.id).await?,
+                charge: outcome,
+                subscription: self.subscription(subscription_id).await?,
             })
-            .await?;
-        let outcome = if charge && invoice.status == InvoiceStatus::Open {
-            self.charge_invoice(invoice.id).await?
-        } else {
-            None
-        };
-        Ok(Renewal {
-            invoice: self.invoice(invoice.id).await?,
-            charge: outcome,
-            subscription: self.subscription(subscription_id).await?,
         })
+        .await
     }
 }

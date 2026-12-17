@@ -437,3 +437,127 @@ pub async fn trail(subs: &Subscriptions, subscriber: &subscriptions::Subscriber)
     entries.sort_by_key(|e| e.id);
     entries.into_iter().map(|e| e.event).collect()
 }
+
+/// Applications with laravel-rust-tenants on every backend: a fresh central database, an isolation
+/// mode (`none`: one shared database, `database`: a database per tenant), the subscription and
+/// settings tables migrated centrally and (with a database per tenant) into every tenant's
+/// database, and the provider registered with the given settings providers.
+#[cfg(feature = "tenancy")]
+pub mod tenancy_app {
+    use futures::FutureExt as _;
+    use laravel::Application;
+    use subscriptions::provider::SubscriptionsServiceProvider;
+    use tenancy::{Tenancy, TenancyConfig, TenancyServiceProvider, Tenant};
+
+    use super::{Backend, mysql_url, server_url};
+
+    fn url(backend: Backend, database: &str) -> String {
+        match backend {
+            Backend::Sqlite => {
+                let dir = std::env::temp_dir()
+                    .join(format!("lrs_tenancy_{}", tenancy::testing::run_id()));
+                std::fs::create_dir_all(&dir).unwrap();
+                format!("sqlite://{}/{database}.sqlite?mode=rwc", dir.display())
+            }
+            Backend::Postgres => format!("{}/{database}", server_url()),
+            Backend::Mysql => format!("{}/{database}", mysql_url().unwrap()),
+        }
+    }
+
+    /// The tenant migrations: the subscription tables and the settings table.
+    pub fn tenant_migrations() -> laravel::db::Migrations {
+        let mut migrations = subscriptions::migrations::tenant();
+        migrations.add(subscriptions::migrations::settings_table());
+        migrations
+    }
+
+    /// Run `test` in an application on `backend` with `isolation`; `provider` customizes the
+    /// subscriptions provider (its settings providers); `tenant_migrations` replaces the tenant
+    /// migrations (database isolation).
+    pub async fn run<F>(
+        backend: Backend,
+        isolation: &str,
+        label: &str,
+        provider: fn(SubscriptionsServiceProvider) -> SubscriptionsServiceProvider,
+        tenant_migrations: Option<fn() -> laravel::db::Migrations>,
+        test: F,
+    ) where
+        F: AsyncFnOnce(&Application, Tenancy),
+    {
+        eprintln!("{label}: {backend:?}, TENANCY_ISOLATION={isolation}");
+        let label = format!("{label}_{}", backend.connection());
+        let central = tenancy::testing::database_name(&label);
+        let per_tenant = isolation != "none";
+        let app = Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_env("DB_CONNECTION", backend.connection())
+            .with_env("DATABASE_URL", url(backend, &central))
+            .with_env("CACHE_STORE", "memory")
+            .with_env("QUEUE_CONNECTION", "sync")
+            .with_env("SESSION_DRIVER", "memory")
+            .with_env("TENANCY_ISOLATION", isolation)
+            .with_env("TENANCY_CENTRAL_DOMAINS", "central.test")
+            .with_config({
+                let label = label.clone();
+                move |config, _| {
+                    tenancy::testing::configure(config.section_mut::<TenancyConfig>(), &label);
+                    config.set(super::config());
+                }
+            })
+            .with_providers(move |providers| {
+                providers.add(TenancyServiceProvider::new().bootstrappers(move |builder| {
+                    let builder = builder.default_bootstrappers();
+                    if per_tenant {
+                        builder.tenant_migrations(
+                            tenant_migrations.map_or_else(self::tenant_migrations, |make| make()),
+                        )
+                    } else {
+                        builder
+                    }
+                }));
+                providers.add(provider(
+                    SubscriptionsServiceProvider::new().without_migrations(),
+                ));
+            })
+            .create();
+        app.freeze_second();
+        let outcome = app
+            .scope(async || {
+                let tenancy = Tenancy::current_instance().await.unwrap();
+                let admin = tenancy.admin();
+                admin.drop_database(&central).await.unwrap();
+                admin.create_database(&central).await.unwrap();
+                let mut migrations = tenancy::migrations::central();
+                migrations.add(subscriptions::migrations::central());
+                migrations.add(subscriptions::migrations::settings_table());
+                tenancy::testing::fresh_central(&tenancy, &migrations)
+                    .await
+                    .unwrap();
+                let outcome = std::panic::AssertUnwindSafe(test(&app, tenancy.clone()))
+                    .catch_unwind()
+                    .await;
+                tenancy.registry().flush_idle();
+                for tenant in tenancy.store().all(None).await.unwrap_or_default() {
+                    let _ = tenancy::testing::teardown(&tenancy, &tenant).await;
+                }
+                laravel::db::manager().disconnect(&tenancy.central_connection());
+                admin.drop_database(&central).await.unwrap();
+                outcome
+            })
+            .await;
+        if let Err(panic) = outcome {
+            eprintln!("the test failed on {backend:?} with TENANCY_ISOLATION={isolation}");
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    /// Provision a tenant with a fresh id.
+    pub async fn provision(tenancy: &Tenancy) -> Tenant {
+        tenancy::provision::Provisioner::new(tenancy.clone())
+            .provision(Tenant::new(tenancy::testing::fresh_id(
+                tenancy.config().id_kind,
+            )))
+            .await
+            .unwrap()
+    }
+}

@@ -5,12 +5,17 @@
 //! - `subscriptions:show <type> <id>` — a subscriber's subscriptions and features.
 //! - `subscriptions:plans` — the catalog.
 //! - `subscriptions:prune-usage [--days N]` — delete old usage counters.
+//!
+//! Every command takes `--scope central|current|tenant:<id>` (default: the service's scope) to
+//! work on the central application's or one tenant's records; `subscriptions:process` also
+//! takes `--scope all-tenants` (the same as `--tenants`).
 
 use laravel::console::{Console, clap};
 use laravel::container::Registrar;
 
 use crate::error::Result;
 use crate::process::ProcessReport;
+use crate::scope::Scope;
 use crate::service::Subscriptions;
 use crate::subscriber::Subscriber;
 
@@ -21,6 +26,15 @@ pub fn register(app: &mut Registrar) {
     commands.add::<ShowSubscriber>();
     commands.add::<ListPlans>();
     commands.add::<PruneUsage>();
+}
+
+/// The service, in `scope` when one is given.
+async fn service_in(scope: Option<&str>) -> Result<Subscriptions> {
+    let service = Subscriptions::current().await?;
+    Ok(match scope {
+        Some(scope) => service.scoped(Scope::parse(scope)?),
+        None => service,
+    })
 }
 
 fn print_report(console: &mut Console, report: &ProcessReport) {
@@ -67,14 +81,18 @@ pub struct ProcessSubscriptions {
     #[cfg(feature = "tenancy")]
     #[arg(long = "type", value_name = "TYPE")]
     tenant_type: Option<String>,
+    /// `central`, `current`, `tenant:<id>` or (with `tenancy`) `all-tenants`.
+    #[arg(long)]
+    scope: Option<String>,
 }
 
 #[laravel::console::command]
 impl ProcessSubscriptions {
     async fn handle(self, console: &mut Console) -> Result<u8> {
-        let service = Subscriptions::current().await?;
+        let all_tenants = self.scope.as_deref() == Some("all-tenants");
         #[cfg(feature = "tenancy")]
-        if self.tenants {
+        if self.tenants || all_tenants {
+            let service = Subscriptions::current().await?;
             let runs = service
                 .process_tenants(self.tenant_type.as_deref(), self.dry_run)
                 .await?;
@@ -96,6 +114,12 @@ impl ProcessSubscriptions {
             }
             return Ok(u8::from(failed > 0));
         }
+        #[cfg(not(feature = "tenancy"))]
+        if all_tenants {
+            console.error("--scope all-tenants needs the tenancy feature");
+            return Ok(1);
+        }
+        let service = service_in(self.scope.as_deref()).await?;
         let report = service.process(self.dry_run).await?;
         print_report(console, &report);
         Ok(u8::from(!report.errors.is_empty()))
@@ -113,12 +137,15 @@ pub struct ShowSubscriber {
     /// Print the snapshot as JSON.
     #[arg(long)]
     json: bool,
+    /// `central`, `current` or `tenant:<id>`.
+    #[arg(long)]
+    scope: Option<String>,
 }
 
 #[laravel::console::command]
 impl ShowSubscriber {
     async fn handle(self, console: &mut Console) -> Result<u8> {
-        let service = Subscriptions::current().await?;
+        let service = service_in(self.scope.as_deref()).await?;
         let subscriber = Subscriber::new(self.kind, self.id);
         let snapshot = service.snapshot(&subscriber).await?;
         if self.json {
@@ -176,14 +203,17 @@ pub struct ListPlans {
     /// Include superseded versions and inactive plans.
     #[arg(long)]
     all: bool,
+    /// `central`, `current` or `tenant:<id>`.
+    #[arg(long)]
+    scope: Option<String>,
 }
 
 #[laravel::console::command]
 impl ListPlans {
     async fn handle(self, console: &mut Console) -> Result<u8> {
-        let service = Subscriptions::current().await?;
+        let service = service_in(self.scope.as_deref()).await?;
         let catalog = service.catalog().await?;
-        let locale = service.config().locale.clone();
+        let locale = service.settings().await?.locale.clone();
         let rows: Vec<[String; 6]> = catalog
             .plans
             .iter()
@@ -233,12 +263,15 @@ pub struct PruneUsage {
     /// Keep counters of periods that ended in the last N days.
     #[arg(long, default_value_t = 400)]
     days: u32,
+    /// `central`, `current` or `tenant:<id>`.
+    #[arg(long)]
+    scope: Option<String>,
 }
 
 #[laravel::console::command]
 impl PruneUsage {
     async fn handle(self, console: &mut Console) -> Result<u8> {
-        let service = Subscriptions::current().await?;
+        let service = service_in(self.scope.as_deref()).await?;
         let deleted = service.prune_usage(self.days).await?;
         console.info(format!("{deleted} usage counters deleted"));
         Ok(0)

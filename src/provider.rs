@@ -43,6 +43,7 @@ use laravel::foundation::ServiceProvider;
 
 use crate::config::SubscriptionsConfig;
 use crate::error::Result;
+use crate::overrides::{SettingsProvider, SettingsProviders};
 use crate::service::{Subscriptions, SubscriptionsBuilder};
 
 type Configure = Arc<dyn Fn(SubscriptionsBuilder) -> SubscriptionsBuilder + Send + Sync>;
@@ -52,6 +53,7 @@ type Configure = Arc<dyn Fn(SubscriptionsBuilder) -> SubscriptionsBuilder + Send
 pub struct SubscriptionsServiceProvider {
     configure: Configure,
     migrations: bool,
+    settings: Option<SettingsProviders>,
 }
 
 impl std::fmt::Debug for SubscriptionsServiceProvider {
@@ -75,7 +77,27 @@ impl SubscriptionsServiceProvider {
         Self {
             configure: Arc::new(|builder| builder),
             migrations: true,
+            settings: None,
         }
+    }
+
+    /// Add a [settings provider](crate::overrides) for per-owner settings (a tenant's trial and
+    /// grace policy, …), after the ones already added so it wins over them. Without any, the
+    /// service reads [`SettingsProviders::defaults`]. The providers are also registered in the
+    /// container.
+    ///
+    /// ```no_run
+    /// # use subscriptions::provider::SubscriptionsServiceProvider;
+    /// use subscriptions::overrides::{DatabaseSettings, EnvSettings};
+    ///
+    /// SubscriptionsServiceProvider::new()
+    ///     .settings(EnvSettings::new())
+    ///     .settings(DatabaseSettings::new());
+    /// ```
+    #[must_use]
+    pub fn settings(mut self, provider: impl SettingsProvider) -> Self {
+        self.settings = Some(self.settings.take().unwrap_or_default().with(provider));
+        self
     }
 
     /// Register the gateway, meters, conditions and audience resolver.
@@ -106,11 +128,24 @@ impl ServiceProvider for SubscriptionsServiceProvider {
 
     fn register(&self, app: &mut Registrar) {
         let configure = Arc::clone(&self.configure);
+        let settings = self
+            .settings
+            .clone()
+            .unwrap_or_else(SettingsProviders::defaults);
+        app.singleton({
+            let settings = settings.clone();
+            move |_container: Container| {
+                let settings = settings.clone();
+                async move { Ok(settings) }
+            }
+        });
         app.singleton(move |container: Container| {
             let configure = Arc::clone(&configure);
+            let settings = settings.clone();
             async move {
                 let config = container.config().section::<SubscriptionsConfig>().clone();
-                Ok(configure(Subscriptions::builder(config)).build())
+                let builder = Subscriptions::builder(config).settings_providers(settings);
+                Ok(configure(builder).build())
             }
         });
         if self.migrations {

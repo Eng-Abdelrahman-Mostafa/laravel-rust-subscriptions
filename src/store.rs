@@ -20,6 +20,7 @@ use crate::model::{
     OverrideMode, Payment, Plan, PlanFeature, PlanKind, Price, ResetPeriod, Status, Subscription,
     SubscriptionAddon, TrialEndBehavior,
 };
+use crate::scope::{Owner, Scope};
 use crate::sql::{
     Statement, boolean, get_bool, get_json, get_json_as, get_ts, get_ts_req, int, json_value,
     quote, text, ts,
@@ -35,17 +36,46 @@ pub(crate) enum Cond {
     Le(&'static str, Value<'static>),
 }
 
-/// The repository.
+/// The repository. Every statement it runs is limited to its scope's owner: rows are written with
+/// `tenant_id = owner` and read with `WHERE tenant_id = owner` (see [`Scope`]).
 #[derive(Debug, Clone)]
 pub struct Store {
     config: Arc<SubscriptionsConfig>,
+    scope: Scope,
 }
 
 impl Store {
-    /// A store for `config`.
+    /// A store for `config`, in the scope its realm implies: [`Scope::Central`] for
+    /// `Realm::Central`, [`Scope::Current`] otherwise.
     #[must_use]
     pub fn new(config: Arc<SubscriptionsConfig>) -> Self {
-        Self { config }
+        let scope = config.realm.default_scope();
+        Self { config, scope }
+    }
+
+    /// The same store in another scope.
+    #[must_use]
+    pub fn scoped(&self, scope: Scope) -> Self {
+        Self {
+            config: Arc::clone(&self.config),
+            scope,
+        }
+    }
+
+    /// The scope.
+    #[must_use]
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+
+    /// The owner whose rows the store reads and writes now.
+    #[must_use]
+    pub fn owner(&self) -> Owner {
+        self.scope.owner()
+    }
+
+    fn owner_value(&self) -> Value<'static> {
+        text(Some(self.owner().key()))
     }
 
     /// The configuration.
@@ -54,23 +84,31 @@ impl Store {
         &self.config
     }
 
-    /// The connection of the configured realm.
+    /// The connection of the store's scope. The service calls it inside the scope, where the
+    /// default connection is the scope's (the tenant's database with database isolation).
+    /// `Realm::Named` always uses its connection; the central owner of a `Realm::Central` store
+    /// uses tenancy's central connection, so it works from inside a tenant scope too.
     ///
     /// # Errors
     ///
-    /// Fails when the connection isn't configured, or for `Realm::Tenant` outside a tenant scope.
+    /// Fails when the connection isn't configured, or for `Realm::Tenant` in
+    /// [`Scope::Current`] outside a tenant scope.
     pub async fn connection(&self) -> Result<Connection> {
         match &self.config.realm {
             Realm::Default => laravel::db::default_connection(),
             Realm::Named(name) => laravel::db::connection(name),
             #[cfg(feature = "tenancy")]
             Realm::Central => {
-                let tenancy = tenancy::Tenancy::current_instance().await?;
-                tenancy.central_db()
+                if self.owner().is_central()
+                    && let Ok(tenancy) = tenancy::Tenancy::current_instance().await
+                {
+                    return tenancy.central_db();
+                }
+                laravel::db::default_connection()
             }
             #[cfg(feature = "tenancy")]
             Realm::Tenant => {
-                if !tenancy::is_tenant() {
+                if matches!(self.scope, Scope::Current) && !tenancy::is_tenant() {
                     return Err(SubscriptionError::Config(
                         "the tenant realm needs a current tenant".into(),
                     )
@@ -81,19 +119,14 @@ impl Store {
         }
     }
 
-    /// A key that tells realms apart in caches: the connection name, plus the tenant in the
-    /// tenant realm.
+    /// A key that tells realms and owners apart in caches: the connection name and the owner.
     ///
     /// # Errors
     ///
     /// Fails like [`connection`](Self::connection).
     pub async fn realm_key(&self) -> Result<String> {
         let connection = self.connection().await?;
-        #[cfg(feature = "tenancy")]
-        if let Some(tenant) = tenancy::current_id() {
-            return Ok(format!("{}@{}", connection.name(), tenant));
-        }
-        Ok(connection.name().to_owned())
+        Ok(format!("{}@{}", connection.name(), self.owner()))
     }
 
     fn table(&self, driver: Driver, name: &str) -> Result<String> {
@@ -118,9 +151,12 @@ impl Store {
         query.update().await
     }
 
-    fn push_where(statement: &mut Statement, conditions: Vec<Cond>) -> Result<()> {
+    /// `WHERE tenant_id = owner AND …`.
+    fn push_where(&self, statement: &mut Statement, conditions: Vec<Cond>) -> Result<()> {
         let driver = statement.driver();
-        for (index, condition) in conditions.into_iter().enumerate() {
+        let conditions =
+            std::iter::once(Cond::Eq("tenant_id", self.owner_value())).chain(conditions);
+        for (index, condition) in conditions.enumerate() {
             statement.push(if index == 0 { " WHERE " } else { " AND " });
             match condition {
                 Cond::Eq(column, value) => {
@@ -164,7 +200,7 @@ impl Store {
         let driver = connection.driver();
         let mut statement = Statement::new(driver);
         statement.push(&format!("SELECT * FROM {}", self.table(driver, table)?));
-        Self::push_where(&mut statement, conditions)?;
+        self.push_where(&mut statement, conditions)?;
         if !order_by.is_empty() {
             let mut parts = Vec::new();
             for part in order_by.split(',') {
@@ -199,8 +235,9 @@ impl Store {
         &self,
         connection: &Connection,
         table: &str,
-        columns: Vec<(&'static str, Value<'static>)>,
+        mut columns: Vec<(&'static str, Value<'static>)>,
     ) -> Result<i64> {
+        columns.push(("tenant_id", self.owner_value()));
         let driver = connection.driver();
         let mut statement = Statement::new(driver);
         let names = columns
@@ -232,8 +269,9 @@ impl Store {
         &self,
         connection: &Connection,
         table: &str,
-        columns: Vec<(&'static str, Value<'static>)>,
+        mut columns: Vec<(&'static str, Value<'static>)>,
     ) -> Result<bool> {
+        columns.push(("tenant_id", self.owner_value()));
         let driver = connection.driver();
         let mut statement = Statement::new(driver);
         let names = columns
@@ -276,7 +314,7 @@ impl Store {
                 .push(&format!("{} = ", quote(driver, column)?))
                 .bind(value);
         }
-        Self::push_where(&mut statement, conditions)?;
+        self.push_where(&mut statement, conditions)?;
         self.run_update(connection, statement).await
     }
 
@@ -290,7 +328,7 @@ impl Store {
         let driver = connection.driver();
         let mut statement = Statement::new(driver);
         statement.push(&format!("DELETE FROM {}", self.table(driver, table)?));
-        Self::push_where(&mut statement, conditions)?;
+        self.push_where(&mut statement, conditions)?;
         self.run_update(connection, statement).await
     }
 
@@ -550,7 +588,9 @@ impl Store {
             .push(&format!(" WHERE {} = ", quote(driver, "family")?))
             .bind(text(Some(family)))
             .push(&format!(" AND {} <> ", quote(driver, "id")?))
-            .bind(int(Some(latest_id)));
+            .bind(int(Some(latest_id)))
+            .push(&format!(" AND {} = ", quote(driver, "tenant_id")?))
+            .bind(self.owner_value());
         self.run_update(connection, statement).await?;
         Ok(())
     }
@@ -1015,8 +1055,13 @@ impl Store {
         let mut statement = Statement::new(driver);
         statement
             .push(&format!(
-                "SELECT * FROM {} WHERE {} IS NOT NULL AND {} > ",
+                "SELECT * FROM {} WHERE {} = ",
                 self.table(driver, "subscriptions")?,
+                quote(driver, "tenant_id")?
+            ))
+            .bind(self.owner_value())
+            .push(&format!(
+                " AND {} IS NOT NULL AND {} > ",
                 quote(driver, "current_slot")?,
                 quote(driver, "id")?
             ))
@@ -1334,6 +1379,8 @@ impl Store {
             .bind(int(Some(amount)))
             .push(&format!(" WHERE {} = ", quote(driver, "id")?))
             .bind(int(Some(id)))
+            .push(&format!(" AND {} = ", quote(driver, "tenant_id")?))
+            .bind(self.owner_value())
             .push(&format!(" AND ({limit} IS NULL OR {uses} + "))
             .bind(int(Some(amount)))
             .push(&format!(" <= {limit})"));
@@ -1401,7 +1448,7 @@ impl Store {
             .bind(int(Some(amount)))
             .push(&format!(", {} = ", quote(driver, "updated_at")?))
             .bind(ts(Some(now)));
-        Self::push_where(
+        self.push_where(
             &mut statement,
             Self::usage_conds(subscriber, feature_id, key),
         )?;
@@ -1633,7 +1680,10 @@ impl Store {
         } else {
             self.insert(connection, "invoices", columns).await?
         };
-        let number = format!("{}{inserted:06}", self.config.invoice_prefix);
+        let number = format!(
+            "{}{inserted:06}",
+            crate::service::effective(&self.config).invoice_prefix
+        );
         self.update(
             connection,
             "invoices",

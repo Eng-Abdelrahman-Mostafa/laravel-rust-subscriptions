@@ -4,6 +4,64 @@ All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-17
+
+Existing data behaves differently in two common setups (see "Upgrading from 0.1.2" below), so this
+is a minor-version release although no public signature changed.
+
+### Added
+
+- Scopes: `Scope::{Current, Central, Tenant(id)}` and `Owner`. `Subscriptions::scoped(scope)`,
+  `central()`, `for_tenant(id)` and `scope()`: one process can sell the platform's plans to its
+  tenants and each tenant's plans to its users, with central and tenant handles side by side.
+  Every statement filters and writes `tenant_id`, runs inside the scope and caches under the
+  owner. Works with one shared database and with a database (or schema) per tenant.
+- Per-owner settings (`subscriptions::overrides`): `SettingsProvider`, `SettingsProviders`,
+  `StaticSettings`, `EnvSettings`, `TenantDataSettings` (`tenancy`), `CachedSettings` and
+  `DatabaseSettings` (a spatie/laravel-settings compatible `settings` table, central or per
+  tenant, with central locks). `SubscriptionsServiceProvider::settings(provider)`,
+  `SubscriptionsBuilder::settings` / `settings_providers`, `Subscriptions::settings()`,
+  `SubscriptionsSettings::resolve(&scope)` and `SubscriptionsConfig::apply`. A tenant's trial,
+  grace, suspension, reminder, dunning, renewal, invoice prefix, timezone, locale, fallback plan
+  and HTTP status settings apply to its calls.
+- `RequireFeature`, `ConsumeFeature`, `RequireSubscription` and `ResolveSubscriber` take
+  `.scope(scope)`.
+- Every console command takes `--scope central|current|tenant:<id>`; `subscriptions:process`
+  also takes `--scope all-tenants`.
+- `migrations::central()`, `migrations::tenant()` and `migrations::settings_table()`.
+
+### Changed
+
+- Migration `2026_12_17_000006_add_subscription_owner_columns` adds `tenant_id` to every table
+  and makes the unique keys per owner. On MySQL it narrows `subscriber_type` to 100 characters in
+  `subs_subscriptions`, `subs_trials`, `subs_feature_trials`, `subs_usage` and
+  `subs_usage_records` (the new keys must fit in 3072 bytes); it fails if a stored type is longer.
+- `Realm` only picks the default scope: `Realm::Central` defaults to `Scope::Central`,
+  `Realm::Tenant` and `Realm::Default` to `Scope::Current`. A central-realm handle moved to a
+  tenant (`for_tenant`) now uses the tenant's connection instead of the central one.
+- The cache namespace includes the owner.
+
+### Upgrading from 0.1.2
+
+Run the new migration wherever the tables are (`migrate`, and `tenants:migrate` for tenant
+databases). Behaviour that changes for existing data:
+
+- **Platform plans read inside tenant requests (the common SaaS setup):** if the platform's
+  subscriptions of its tenants live in the central or a shared database and you read them from
+  inside tenant requests with `Realm::Default` or `Realm::Named`, those calls now run in
+  `Scope::Current`, which inside a tenant means that tenant's records, so every tenant reads as
+  unsubscribed. Set `SUBSCRIPTIONS_REALM=central` (`Realm::Central` defaults to
+  `Scope::Central`), or use `subs.central()` and `.scope(Scope::Central)` on the middleware.
+- **One shared database holding tenants' own records:** the migration can't tell whose a row
+  was, so every existing row becomes central. Move a tenant's rows with
+  `UPDATE subs_<table> SET tenant_id = '<id>' WHERE …` for each table.
+- **A database per tenant:** `tenants:migrate` marks each tenant's existing rows as its own;
+  nothing else to do.
+- `subscriptions:process` without options only processes central records; schedule
+  `subscriptions:process --tenants` for tenant records.
+- `error_response` (called from exception handlers, outside a service call) uses the base HTTP
+  statuses, not a tenant's.
+
 ## [0.1.2] - 2026-12-17
 
 ### Fixed

@@ -1,6 +1,6 @@
 [package]
 name = "laravel-rust-subscriptions"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Subscriptions, plans, features, quotas, trials, entitlements, content gating and renewal billing for Laravel Rust. Polymorphic subscribers: tenants, users, teams, anything."
@@ -21,7 +21,7 @@ default = ["postgres"]
 postgres = ["laravel-rust/database-postgres", "tenancy?/postgres", "money?/postgres"]
 mysql = ["laravel-rust/database-mysql", "tenancy?/mysql", "money?/mysql"]
 sqlite = ["laravel-rust/database-sqlite", "tenancy?/sqlite", "money?/sqlite"]
-# Tenants as subscribers, central/tenant realms (laravel-rust-tenants).
+# Tenants as subscribers, central and tenant scopes (laravel-rust-tenants).
 tenancy = ["dep:tenancy"]
 # Prices and invoices as exact `money::Money`, currency validation and conversion
 # (laravel-rust-moneyable).

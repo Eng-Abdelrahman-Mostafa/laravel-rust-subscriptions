@@ -80,7 +80,8 @@ impl Subscriptions {
         let mut runs = Vec::with_capacity(tenants.len());
         for tenant in tenants {
             let id = tenant.id.clone();
-            let report = match tenancy.run(tenant, self.process(dry_run)).await {
+            let service = self.scoped(crate::Scope::Current);
+            let report = match tenancy.run(tenant, service.process(dry_run)).await {
                 Ok(Ok(report)) => Ok(report),
                 Ok(Err(error)) | Err(error) => Err(error.to_string()),
             };

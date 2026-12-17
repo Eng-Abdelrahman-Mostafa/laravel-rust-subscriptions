@@ -16,9 +16,10 @@ use subscriptions::http::{
     ConsumeFeature, FromRequest, RequireFeature, RequireSubscription, ResolveSubscriber,
     error_response, snapshot_handler,
 };
+use subscriptions::overrides::StaticSettings;
 use subscriptions::provider::SubscriptionsServiceProvider;
 use subscriptions::subscribing::{PaymentDetails, SubscribeOptions};
-use subscriptions::{Subscriber, Subscriptions};
+use subscriptions::{Owner, Scope, Subscriber, Subscriptions};
 
 /// The subscriber is the tenant named by the `x-tenant` header.
 fn by_header() -> FromRequest<impl Fn(&Request) -> Option<Subscriber> + Clone + Send + Sync> {
@@ -99,7 +100,15 @@ fn application(
                 app.instance(Users);
             })
             .with_providers(|providers| {
-                providers.add(SubscriptionsServiceProvider::new());
+                // Owner "7" (a tenant's records) answers locked features with 451.
+                providers.add(SubscriptionsServiceProvider::new().settings(
+                    StaticSettings::new().set(
+                        Owner::Tenant("7".into()),
+                        "subscriptions",
+                        "http",
+                        json!({ "feature_locked": 451 }),
+                    ),
+                ));
             })
             .with_routing(|routing, _| {
                 routing.routes(|route| {
@@ -147,6 +156,15 @@ fn application(
                             route.get("/entitlements", snapshot_handler);
                         });
                     route.post("/direct", direct);
+                    route
+                        .middleware(
+                            RequireFeature::new("reports")
+                                .scope(Scope::tenant(7))
+                                .resolver(by_header()),
+                        )
+                        .group(|route| {
+                            route.get("/seven/reports", async || ok());
+                        });
                 });
                 // The signed-in user, as ("user", id) by default or as another type (the web
                 // group carries the session).
@@ -505,6 +523,80 @@ async fn handler_errors_and_configured_statuses() {
             .header("x-tenant", "1")
             .await
             .assert_status(409);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scoped_middleware_and_commands() {
+    each_backend("http_scoped", async |client, subs| {
+        // Owner 7 has its own catalog: subscriber 1 on pro (reports), 2 on basic (no reports).
+        let seven = subs.for_tenant(7);
+        common::seed(&seven).await;
+        seven
+            .subscribe(&common::tenant(1), "pro", SubscribeOptions::new().comped())
+            .await
+            .unwrap();
+        seven
+            .subscribe(
+                &common::tenant(2),
+                "basic",
+                SubscribeOptions::new().comped(),
+            )
+            .await
+            .unwrap();
+        subs.subscribe(
+            &common::tenant(2),
+            "basic",
+            SubscribeOptions::new().comped(),
+        )
+        .await
+        .unwrap();
+
+        // The scoped middleware reads owner 7's records, the plain one the central records.
+        client
+            .get("/seven/reports")
+            .header("x-tenant", "1")
+            .await
+            .assert_status(200);
+        client
+            .get("/reports")
+            .header("x-tenant", "1")
+            .await
+            .assert_status(403);
+        // Each owner's denial status.
+        let locked = client.get("/seven/reports").header("x-tenant", "2").await;
+        locked.assert_status(451);
+        assert_eq!(locked.json()["data"]["code"], "FEATURE_LOCKED");
+        client
+            .get("/reports")
+            .header("x-tenant", "2")
+            .await
+            .assert_status(403);
+
+        // The commands' --scope.
+        let show = client
+            .command("subscriptions:show tenant 1 --scope tenant:7 --json")
+            .await;
+        show.assert_successful();
+        let parsed: Value = serde_json::from_str(show.output().trim()).unwrap();
+        assert_eq!(parsed["subscriptions"][0]["plan"], "pro");
+        let central = client
+            .command("subscriptions:show tenant 1 --scope central --json")
+            .await;
+        central.assert_successful();
+        let parsed: Value = serde_json::from_str(central.output().trim()).unwrap();
+        assert_eq!(parsed["subscriptions"].as_array().map(Vec::len), Some(0));
+        let dry = client
+            .command("subscriptions:process --dry-run --scope tenant:7")
+            .await;
+        dry.assert_successful();
+        let text = format!("{}{}", dry.output(), dry.error_output());
+        assert!(text.contains("2 subscriptions examined"), "{text}");
+        client
+            .command("subscriptions:plans --scope nowhere")
+            .await
+            .assert_failed();
     })
     .await;
 }

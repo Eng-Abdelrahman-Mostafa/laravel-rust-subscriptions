@@ -52,6 +52,21 @@ pub enum Realm {
     Tenant,
 }
 
+impl Realm {
+    /// The scope a service on this realm works in unless told otherwise:
+    /// [`Scope::Central`](crate::Scope::Central) for `Realm::Central` (its rows are the central
+    /// application's even when a tenant request reads them), [`Scope::Current`](crate::Scope::Current)
+    /// otherwise.
+    #[must_use]
+    pub fn default_scope(&self) -> crate::Scope {
+        match self {
+            #[cfg(feature = "tenancy")]
+            Realm::Central => crate::Scope::Central,
+            _ => crate::Scope::Current,
+        }
+    }
+}
+
 /// Entitlement facts caching.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -107,6 +122,10 @@ impl Default for HttpConfig {
         }
     }
 }
+
+/// The per-owner settings of the package: the same fields as [`SubscriptionsConfig`], resolved for
+/// an owner with [`SubscriptionsConfig::resolve`] (`SubscriptionsSettings::resolve(&scope)`).
+pub type SubscriptionsSettings = SubscriptionsConfig;
 
 /// The configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,6 +245,133 @@ impl SubscriptionsConfig {
         config
     }
 
+    /// The effective settings of `scope`'s owner: the application's configuration section (or the
+    /// defaults outside an application), then the central values of the registered
+    /// [`SettingsProviders`](crate::overrides::SettingsProviders), then (for a tenant) the
+    /// tenant's values except centrally locked keys. A service applies the same settings to
+    /// every call it runs in that scope.
+    ///
+    /// # Errors
+    ///
+    /// A provider's error, or [`SubscriptionError::Invalid`](crate::SubscriptionError::Invalid)
+    /// naming a stored value that doesn't parse.
+    pub async fn resolve(scope: &crate::Scope) -> crate::Result<SubscriptionsConfig> {
+        use crate::overrides::SettingsProviders;
+
+        let (config, providers) = if laravel::context::Context::current().is_some() {
+            let config = laravel::config()
+                .get::<SubscriptionsConfig>()
+                .cloned()
+                .unwrap_or_default();
+            let providers = match laravel::container::resolve::<SettingsProviders>().await {
+                Ok(providers) => (*providers).clone(),
+                Err(_) => SettingsProviders::defaults(),
+            };
+            (config, providers)
+        } else {
+            (
+                SubscriptionsConfig::default(),
+                SettingsProviders::defaults(),
+            )
+        };
+        Self::resolve_with(&config, &providers, &scope.owner()).await
+    }
+
+    /// The effective settings of `owner` from an explicit configuration and providers.
+    ///
+    /// # Errors
+    ///
+    /// As [`resolve`](Self::resolve).
+    pub async fn resolve_with(
+        config: &SubscriptionsConfig,
+        providers: &crate::overrides::SettingsProviders,
+        owner: &crate::Owner,
+    ) -> crate::Result<SubscriptionsConfig> {
+        let mut config = config.clone();
+        let overrides = providers.resolve(owner, crate::overrides::GROUP).await?;
+        if !overrides.is_empty() {
+            config.apply(&overrides)?;
+        }
+        Ok(config)
+    }
+
+    /// Apply per-owner overrides (a JSON object from the [settings providers](crate::overrides)):
+    /// `trials_enabled`, `default_trial_days`, `grace_days`, `suspend_days`,
+    /// `renewal_reminder_days`, `trial_reminder_days`, `dunning_days`, `auto_renew`,
+    /// `max_periods`, `invoice_prefix`, `timezone`, `locale`, `fallback_plans` (an object of
+    /// subscriber type → plan family) and `http` (an object of denial statuses:
+    /// `feature_locked`, `quota_exceeded`, `subscription_required`, `subscription_inactive`,
+    /// `subscriber_unknown`). Numbers and booleans may also be given as strings. Unknown keys are
+    /// ignored; nothing changes when a value is invalid.
+    ///
+    /// # Errors
+    ///
+    /// [`SubscriptionError::Invalid`](crate::SubscriptionError::Invalid) naming the key whose value
+    /// doesn't parse.
+    pub fn apply(
+        &mut self,
+        overrides: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), crate::SubscriptionError> {
+        let mut next = self.clone();
+        for (key, value) in overrides {
+            match key.as_str() {
+                "trials_enabled" => next.trials_enabled = flag(key, value)?,
+                "auto_renew" => next.auto_renew = flag(key, value)?,
+                "default_trial_days" => next.default_trial_days = number(key, value)?,
+                "grace_days" => next.grace_days = number(key, value)?,
+                "suspend_days" => next.suspend_days = number(key, value)?,
+                "max_periods" => next.max_periods = number(key, value)?,
+                "renewal_reminder_days" => next.renewal_reminder_days = days(key, value)?,
+                "trial_reminder_days" => next.trial_reminder_days = days(key, value)?,
+                "dunning_days" => next.dunning_days = days(key, value)?,
+                "invoice_prefix" => next.invoice_prefix = string(key, value)?,
+                "timezone" => {
+                    let timezone = string(key, value)?;
+                    if laravel::time::Timestamp::UNIX_EPOCH
+                        .in_tz(&timezone)
+                        .is_err()
+                    {
+                        return Err(invalid(key, "an unknown time zone"));
+                    }
+                    next.timezone = timezone;
+                }
+                "locale" => next.locale = string(key, value)?,
+                "fallback_plans" => {
+                    let serde_json::Value::Object(map) = value else {
+                        return Err(invalid(key, "an object of subscriber type to plan family"));
+                    };
+                    let mut plans = BTreeMap::new();
+                    for (kind, family) in map {
+                        plans.insert(kind.clone(), string(key, family)?);
+                    }
+                    next.fallback_plans = plans;
+                }
+                "http" => {
+                    let serde_json::Value::Object(map) = value else {
+                        return Err(invalid(key, "an object of denial statuses"));
+                    };
+                    for (code, status) in map {
+                        let status: u16 = number(&format!("http.{code}"), status)?;
+                        if !(400..=599).contains(&status) {
+                            return Err(invalid(&format!("http.{code}"), "a 4xx or 5xx status"));
+                        }
+                        match code.as_str() {
+                            "feature_locked" => next.http.feature_locked = status,
+                            "quota_exceeded" => next.http.quota_exceeded = status,
+                            "subscription_required" => next.http.subscription_required = status,
+                            "subscription_inactive" => next.http.subscription_inactive = status,
+                            "subscriber_unknown" => next.http.subscriber_unknown = status,
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        *self = next;
+        Ok(())
+    }
+
     /// The full name of table `name` (`plans` → `subs_plans`).
     ///
     /// # Errors
@@ -244,6 +390,57 @@ impl SubscriptionsConfig {
     }
 }
 
+fn invalid(key: &str, expected: &str) -> crate::SubscriptionError {
+    crate::SubscriptionError::Invalid(format!("setting `{key}`: expected {expected}"))
+}
+
+fn flag(key: &str, value: &serde_json::Value) -> Result<bool, crate::SubscriptionError> {
+    match value {
+        serde_json::Value::Bool(flag) => Ok(*flag),
+        serde_json::Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => Ok(true),
+            "0" | "false" | "no" | "off" => Ok(false),
+            _ => Err(invalid(key, "a boolean")),
+        },
+        serde_json::Value::Number(number) if number.as_u64() == Some(0) => Ok(false),
+        serde_json::Value::Number(number) if number.as_u64() == Some(1) => Ok(true),
+        _ => Err(invalid(key, "a boolean")),
+    }
+}
+
+fn number<T: TryFrom<u64>>(
+    key: &str,
+    value: &serde_json::Value,
+) -> Result<T, crate::SubscriptionError> {
+    let raw = match value {
+        serde_json::Value::Number(number) => number.as_u64(),
+        serde_json::Value::String(text) => text.trim().parse::<u64>().ok(),
+        _ => None,
+    };
+    raw.and_then(|raw| T::try_from(raw).ok())
+        .ok_or_else(|| invalid(key, "a non-negative whole number"))
+}
+
+fn days(key: &str, value: &serde_json::Value) -> Result<Vec<u32>, crate::SubscriptionError> {
+    match value {
+        serde_json::Value::Array(items) => items.iter().map(|item| number(key, item)).collect(),
+        serde_json::Value::String(text) => text
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(|part| number(key, &serde_json::Value::String(part.to_owned())))
+            .collect(),
+        _ => Err(invalid(key, "a list of day counts")),
+    }
+}
+
+fn string(key: &str, value: &serde_json::Value) -> Result<String, crate::SubscriptionError> {
+    match value {
+        serde_json::Value::String(text) => Ok(text.clone()),
+        _ => Err(invalid(key, "a string")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,5 +453,36 @@ mod tests {
         assert!(config.table("plans").is_err());
         assert_eq!(HttpConfig::default().quota_exceeded, 429);
         assert_ne!(HttpConfig::default().feature_locked, 402);
+    }
+
+    #[test]
+    fn overrides_apply_per_key_and_refuse_bad_values() {
+        let mut config = SubscriptionsConfig::default();
+        let overrides = serde_json::json!({
+            "grace_days": 10, "suspend_days": "15", "trials_enabled": "false", "auto_renew": false,
+            "dunning_days": "0, 2, 5", "renewal_reminder_days": [3], "invoice_prefix": "ACME-",
+            "timezone": "Africa/Cairo", "locale": "ar", "fallback_plans": {"user": "free"},
+            "http": {"quota_exceeded": 403}, "unknown": 1
+        });
+        config.apply(overrides.as_object().unwrap()).unwrap();
+        assert_eq!(config.grace_days, 10);
+        assert_eq!(config.suspend_days, 15);
+        assert!(!config.trials_enabled && !config.auto_renew);
+        assert_eq!(config.dunning_days, vec![0, 2, 5]);
+        assert_eq!(config.renewal_reminder_days, vec![3]);
+        assert_eq!(config.invoice_prefix, "ACME-");
+        assert_eq!(config.fallback_plans["user"], "free");
+        assert_eq!(config.http.quota_exceeded, 403);
+        let before = config.clone();
+        for bad in [
+            serde_json::json!({"grace_days": -1}),
+            serde_json::json!({"grace_days": 1, "trials_enabled": "maybe"}),
+            serde_json::json!({"timezone": "Mars/Base"}),
+            serde_json::json!({"http": {"feature_locked": 200}}),
+            serde_json::json!({"fallback_plans": "free"}),
+        ] {
+            assert!(config.apply(bad.as_object().unwrap()).is_err(), "{bad}");
+        }
+        assert_eq!(config, before, "nothing changes on error");
     }
 }

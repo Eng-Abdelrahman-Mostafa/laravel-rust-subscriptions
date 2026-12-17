@@ -642,20 +642,23 @@ impl Subscriptions {
     ///
     /// Fails on a database error.
     pub async fn save_category(&self, category: Category) -> Result<Category> {
-        check_key(&category.slug)?;
-        self.write(async |connection, outbox| {
-            let store = self.store();
-            let now = Self::now();
-            let mut category = category;
-            match store.category_by_slug(connection, &category.slug).await? {
-                Some(existing) => {
-                    category.id = existing.id;
-                    store.update_category(connection, &category, now).await?;
+        self.enter(async move {
+            check_key(&category.slug)?;
+            self.write(async |connection, outbox| {
+                let store = self.store();
+                let now = Self::now();
+                let mut category = category;
+                match store.category_by_slug(connection, &category.slug).await? {
+                    Some(existing) => {
+                        category.id = existing.id;
+                        store.update_category(connection, &category, now).await?;
+                    }
+                    None => category.id = store.insert_category(connection, &category, now).await?,
                 }
-                None => category.id = store.insert_category(connection, &category, now).await?,
-            }
-            outbox.catalog = true;
-            Ok(category)
+                outbox.catalog = true;
+                Ok(category)
+            })
+            .await
         })
         .await
     }
@@ -666,31 +669,34 @@ impl Subscriptions {
     ///
     /// Fails on an invalid key or a database error.
     pub async fn define_feature(&self, feature: Feature) -> Result<Feature> {
-        check_key(&feature.key)?;
-        if feature.thresholds.iter().any(|t| *t == 0 || *t > 200) {
-            return Err(SubscriptionError::Invalid(
-                "thresholds are percentages from 1 to 200".into(),
-            )
-            .into());
-        }
-        self.write(async |connection, outbox| {
-            let store = self.store();
-            let now = Self::now();
-            let mut feature = feature;
-            let existing = store
-                .features(connection)
-                .await?
-                .into_iter()
-                .find(|f| f.key == feature.key);
-            match existing {
-                Some(existing) => {
-                    feature.id = existing.id;
-                    store.update_feature(connection, &feature, now).await?;
-                }
-                None => feature.id = store.insert_feature(connection, &feature, now).await?,
+        self.enter(async move {
+            check_key(&feature.key)?;
+            if feature.thresholds.iter().any(|t| *t == 0 || *t > 200) {
+                return Err(SubscriptionError::Invalid(
+                    "thresholds are percentages from 1 to 200".into(),
+                )
+                .into());
             }
-            outbox.catalog = true;
-            Ok(feature)
+            self.write(async |connection, outbox| {
+                let store = self.store();
+                let now = Self::now();
+                let mut feature = feature;
+                let existing = store
+                    .features(connection)
+                    .await?
+                    .into_iter()
+                    .find(|f| f.key == feature.key);
+                match existing {
+                    Some(existing) => {
+                        feature.id = existing.id;
+                        store.update_feature(connection, &feature, now).await?;
+                    }
+                    None => feature.id = store.insert_feature(connection, &feature, now).await?,
+                }
+                outbox.catalog = true;
+                Ok(feature)
+            })
+            .await
         })
         .await
     }
@@ -701,20 +707,23 @@ impl Subscriptions {
     ///
     /// Fails when the key or family exists, or on a database error.
     pub async fn create_plan(&self, plan: Plan) -> Result<Plan> {
-        check_key(&plan.key)?;
-        check_key(&plan.family)?;
-        self.write(async |connection, outbox| {
-            let store = self.store();
-            if store.plan_by_key(connection, &plan.key).await?.is_some()
-                || store.latest_plan(connection, &plan.family).await?.is_some()
-            {
-                return Err(SubscriptionError::AlreadyExists(plan.key.clone()).into());
-            }
-            let mut plan = plan;
-            plan.is_latest = true;
-            plan.id = store.insert_plan(connection, &plan, Self::now()).await?;
-            outbox.catalog = true;
-            Ok(plan)
+        self.enter(async move {
+            check_key(&plan.key)?;
+            check_key(&plan.family)?;
+            self.write(async |connection, outbox| {
+                let store = self.store();
+                if store.plan_by_key(connection, &plan.key).await?.is_some()
+                    || store.latest_plan(connection, &plan.family).await?.is_some()
+                {
+                    return Err(SubscriptionError::AlreadyExists(plan.key.clone()).into());
+                }
+                let mut plan = plan;
+                plan.is_latest = true;
+                plan.id = store.insert_plan(connection, &plan, Self::now()).await?;
+                outbox.catalog = true;
+                Ok(plan)
+            })
+            .await
         })
         .await
     }
@@ -727,21 +736,24 @@ impl Subscriptions {
     ///
     /// Fails when the plan doesn't exist.
     pub async fn update_plan(&self, plan: Plan) -> Result<Plan> {
-        self.write(async |connection, outbox| {
-            let store = self.store();
-            let stored = store
-                .plan_by_id(connection, plan.id)
-                .await?
-                .ok_or_else(|| SubscriptionError::PlanNotFound(plan.id.to_string()))?;
-            let mut plan = plan;
-            plan.key = stored.key;
-            plan.family = stored.family;
-            plan.version = stored.version;
-            plan.kind = stored.kind;
-            plan.is_latest = stored.is_latest;
-            store.update_plan(connection, &plan, Self::now()).await?;
-            outbox.catalog = true;
-            Ok(plan)
+        self.enter(async move {
+            self.write(async |connection, outbox| {
+                let store = self.store();
+                let stored = store
+                    .plan_by_id(connection, plan.id)
+                    .await?
+                    .ok_or_else(|| SubscriptionError::PlanNotFound(plan.id.to_string()))?;
+                let mut plan = plan;
+                plan.key = stored.key;
+                plan.family = stored.family;
+                plan.version = stored.version;
+                plan.kind = stored.kind;
+                plan.is_latest = stored.is_latest;
+                store.update_plan(connection, &plan, Self::now()).await?;
+                outbox.catalog = true;
+                Ok(plan)
+            })
+            .await
         })
         .await
     }
@@ -755,33 +767,36 @@ impl Subscriptions {
     ///
     /// Fails when the family doesn't exist.
     pub async fn publish_version(&self, family: &str) -> Result<Plan> {
-        self.write(async |connection, outbox| {
-            let store = self.store();
-            let now = Self::now();
-            let latest = store
-                .latest_plan(connection, family)
-                .await?
-                .ok_or_else(|| SubscriptionError::PlanNotFound(family.to_owned()))?;
-            let mut plan = latest.clone();
-            plan.version = latest.version + 1;
-            plan.key = format!("{}@{}", latest.family, plan.version);
-            plan.is_latest = true;
-            plan.id = store.insert_plan(connection, &plan, now).await?;
-            for mut price in store.prices(connection, &[latest.id]).await? {
-                if price.active {
-                    price.plan_id = plan.id;
-                    store.insert_price(connection, &price, now).await?;
+        self.enter(async move {
+            self.write(async |connection, outbox| {
+                let store = self.store();
+                let now = Self::now();
+                let latest = store
+                    .latest_plan(connection, family)
+                    .await?
+                    .ok_or_else(|| SubscriptionError::PlanNotFound(family.to_owned()))?;
+                let mut plan = latest.clone();
+                plan.version = latest.version + 1;
+                plan.key = format!("{}@{}", latest.family, plan.version);
+                plan.is_latest = true;
+                plan.id = store.insert_plan(connection, &plan, now).await?;
+                for mut price in store.prices(connection, &[latest.id]).await? {
+                    if price.active {
+                        price.plan_id = plan.id;
+                        store.insert_price(connection, &price, now).await?;
+                    }
                 }
-            }
-            for mut settings in store.plan_features(connection, &[latest.id]).await? {
-                settings.plan_id = plan.id;
-                store.set_plan_feature(connection, &settings, now).await?;
-            }
-            store
-                .mark_superseded(connection, &latest.family, plan.id, now)
-                .await?;
-            outbox.catalog = true;
-            Ok(plan)
+                for mut settings in store.plan_features(connection, &[latest.id]).await? {
+                    settings.plan_id = plan.id;
+                    store.set_plan_feature(connection, &settings, now).await?;
+                }
+                store
+                    .mark_superseded(connection, &latest.family, plan.id, now)
+                    .await?;
+                outbox.catalog = true;
+                Ok(plan)
+            })
+            .await
         })
         .await
     }
@@ -792,31 +807,35 @@ impl Subscriptions {
     ///
     /// Fails when the plan doesn't exist or the amount is negative.
     pub async fn add_price(&self, plan_key: &str, price: Price) -> Result<Price> {
-        if price.amount < 0 {
-            return Err(
-                SubscriptionError::Invalid("a price amount can't be negative".into()).into(),
-            );
-        }
-        if price.currency.len() != 3 || !price.currency.chars().all(|c| c.is_ascii_alphabetic()) {
-            return Err(SubscriptionError::Invalid(format!(
-                "`{}` is not a currency code",
-                price.currency
-            ))
-            .into());
-        }
-        #[cfg(feature = "money")]
-        crate::integrations::money::validate_currency(&price.currency)?;
-        self.write(async |connection, outbox| {
-            let store = self.store();
-            let plan = store
-                .plan_by_key(connection, plan_key)
-                .await?
-                .ok_or_else(|| SubscriptionError::PlanNotFound(plan_key.to_owned()))?;
-            let mut price = price;
-            price.plan_id = plan.id;
-            price.id = store.insert_price(connection, &price, Self::now()).await?;
-            outbox.catalog = true;
-            Ok(price)
+        self.enter(async move {
+            if price.amount < 0 {
+                return Err(
+                    SubscriptionError::Invalid("a price amount can't be negative".into()).into(),
+                );
+            }
+            if price.currency.len() != 3 || !price.currency.chars().all(|c| c.is_ascii_alphabetic())
+            {
+                return Err(SubscriptionError::Invalid(format!(
+                    "`{}` is not a currency code",
+                    price.currency
+                ))
+                .into());
+            }
+            #[cfg(feature = "money")]
+            crate::integrations::money::validate_currency(&price.currency)?;
+            self.write(async |connection, outbox| {
+                let store = self.store();
+                let plan = store
+                    .plan_by_key(connection, plan_key)
+                    .await?
+                    .ok_or_else(|| SubscriptionError::PlanNotFound(plan_key.to_owned()))?;
+                let mut price = price;
+                price.plan_id = plan.id;
+                price.id = store.insert_price(connection, &price, Self::now()).await?;
+                outbox.catalog = true;
+                Ok(price)
+            })
+            .await
         })
         .await
     }
@@ -827,17 +846,20 @@ impl Subscriptions {
     ///
     /// Fails when the price doesn't exist.
     pub async fn set_price_active(&self, price_id: i64, active: bool) -> Result<()> {
-        self.write(async |connection, outbox| {
-            if self
-                .store()
-                .set_price_active(connection, price_id, active, Self::now())
-                .await?
-                == 0
-            {
-                return Err(SubscriptionError::PriceNotFound(price_id.to_string()).into());
-            }
-            outbox.catalog = true;
-            Ok(())
+        self.enter(async move {
+            self.write(async |connection, outbox| {
+                if self
+                    .store()
+                    .set_price_active(connection, price_id, active, Self::now())
+                    .await?
+                    == 0
+                {
+                    return Err(SubscriptionError::PriceNotFound(price_id.to_string()).into());
+                }
+                outbox.catalog = true;
+                Ok(())
+            })
+            .await
         })
         .await
     }
@@ -853,26 +875,29 @@ impl Subscriptions {
         feature_key: &str,
         settings: PlanFeature,
     ) -> Result<()> {
-        self.write(async |connection, outbox| {
-            let store = self.store();
-            let plan = store
-                .plan_by_key(connection, plan_key)
-                .await?
-                .ok_or_else(|| SubscriptionError::PlanNotFound(plan_key.to_owned()))?;
-            let feature = store
-                .features(connection)
-                .await?
-                .into_iter()
-                .find(|f| f.key == feature_key)
-                .ok_or_else(|| SubscriptionError::FeatureNotFound(feature_key.to_owned()))?;
-            let mut settings = settings;
-            settings.plan_id = plan.id;
-            settings.feature_id = feature.id;
-            store
-                .set_plan_feature(connection, &settings, Self::now())
-                .await?;
-            outbox.catalog = true;
-            Ok(())
+        self.enter(async move {
+            self.write(async |connection, outbox| {
+                let store = self.store();
+                let plan = store
+                    .plan_by_key(connection, plan_key)
+                    .await?
+                    .ok_or_else(|| SubscriptionError::PlanNotFound(plan_key.to_owned()))?;
+                let feature = store
+                    .features(connection)
+                    .await?
+                    .into_iter()
+                    .find(|f| f.key == feature_key)
+                    .ok_or_else(|| SubscriptionError::FeatureNotFound(feature_key.to_owned()))?;
+                let mut settings = settings;
+                settings.plan_id = plan.id;
+                settings.feature_id = feature.id;
+                store
+                    .set_plan_feature(connection, &settings, Self::now())
+                    .await?;
+                outbox.catalog = true;
+                Ok(())
+            })
+            .await
         })
         .await
     }
@@ -883,21 +908,24 @@ impl Subscriptions {
     ///
     /// Fails when the plan or feature doesn't exist.
     pub async fn remove_plan_feature(&self, plan_key: &str, feature_key: &str) -> Result<()> {
-        let catalog = self.load_catalog().await?;
-        let plan = catalog
-            .plan(plan_key)
-            .ok_or_else(|| SubscriptionError::PlanNotFound(plan_key.to_owned()))?
-            .id;
-        let feature = catalog
-            .feature(feature_key)
-            .ok_or_else(|| SubscriptionError::FeatureNotFound(feature_key.to_owned()))?
-            .id;
-        self.write(async |connection, outbox| {
-            self.store()
-                .remove_plan_feature(connection, plan, feature)
-                .await?;
-            outbox.catalog = true;
-            Ok(())
+        self.enter(async move {
+            let catalog = self.load_catalog().await?;
+            let plan = catalog
+                .plan(plan_key)
+                .ok_or_else(|| SubscriptionError::PlanNotFound(plan_key.to_owned()))?
+                .id;
+            let feature = catalog
+                .feature(feature_key)
+                .ok_or_else(|| SubscriptionError::FeatureNotFound(feature_key.to_owned()))?
+                .id;
+            self.write(async |connection, outbox| {
+                self.store()
+                    .remove_plan_feature(connection, plan, feature)
+                    .await?;
+                outbox.catalog = true;
+                Ok(())
+            })
+            .await
         })
         .await
     }
@@ -908,12 +936,15 @@ impl Subscriptions {
     ///
     /// Fails when there is none.
     pub async fn plan(&self, key_or_family: &str) -> Result<Plan> {
-        let catalog = self.catalog().await?;
-        catalog
-            .plan(key_or_family)
-            .or_else(|| catalog.latest(key_or_family))
-            .cloned()
-            .ok_or_else(|| SubscriptionError::PlanNotFound(key_or_family.to_owned()).into())
+        self.enter(async move {
+            let catalog = self.catalog().await?;
+            catalog
+                .plan(key_or_family)
+                .or_else(|| catalog.latest(key_or_family))
+                .cloned()
+                .ok_or_else(|| SubscriptionError::PlanNotFound(key_or_family.to_owned()).into())
+        })
+        .await
     }
 
     /// The plans (base plans, or add-ons with `addons`) offered to a subscriber, with prices,
@@ -924,32 +955,36 @@ impl Subscriptions {
     ///
     /// Fails on a database error.
     pub async fn offers(&self, subscriber: &Subscriber, addons: bool) -> Result<Vec<PlanOffer>> {
-        let catalog = self.catalog().await?;
-        let rows = self.rows(subscriber).await?;
-        let audiences = self.audiences_of(subscriber).await;
-        let held: Vec<i64> = rows
-            .subscriptions
-            .iter()
-            .map(|s| s.plan_id)
-            .chain(rows.addons.iter().map(|a| a.plan_id))
-            .collect();
-        let kind = if addons {
-            PlanKind::Addon
-        } else {
-            PlanKind::Plan
-        };
-        let mut plans: Vec<&Plan> = catalog
-            .plans
-            .iter()
-            .filter(|plan| {
-                plan.kind == kind && Self::offered(plan, subscriber, &audiences, &held, kind, true)
-            })
-            .collect();
-        plans.sort_by_key(|plan| (plan.sort_order, plan.id));
-        Ok(plans
-            .into_iter()
-            .map(|plan| self.offer(&catalog, plan, &held, &rows.trial_scopes))
-            .collect())
+        self.enter(async move {
+            let catalog = self.catalog().await?;
+            let rows = self.rows(subscriber).await?;
+            let audiences = self.audiences_of(subscriber).await;
+            let held: Vec<i64> = rows
+                .subscriptions
+                .iter()
+                .map(|s| s.plan_id)
+                .chain(rows.addons.iter().map(|a| a.plan_id))
+                .collect();
+            let kind = if addons {
+                PlanKind::Addon
+            } else {
+                PlanKind::Plan
+            };
+            let mut plans: Vec<&Plan> = catalog
+                .plans
+                .iter()
+                .filter(|plan| {
+                    plan.kind == kind
+                        && Self::offered(plan, subscriber, &audiences, &held, kind, true)
+                })
+                .collect();
+            plans.sort_by_key(|plan| (plan.sort_order, plan.id));
+            Ok(plans
+                .into_iter()
+                .map(|plan| self.offer(&catalog, plan, &held, &rows.trial_scopes))
+                .collect())
+        })
+        .await
     }
 
     pub(crate) fn offer(
@@ -1008,10 +1043,12 @@ impl Subscriptions {
 
     /// The trial length a plan gives, `None` when it gives none.
     pub(crate) fn trial_days_for(&self, plan: &Plan) -> Option<u32> {
-        if !self.config().trials_enabled {
+        if !self.effective_config().trials_enabled {
             return None;
         }
-        let days = plan.trial_days.unwrap_or(self.config().default_trial_days);
+        let days = plan
+            .trial_days
+            .unwrap_or(self.effective_config().default_trial_days);
         (days > 0).then_some(days)
     }
 }

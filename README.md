@@ -64,7 +64,7 @@ Main points:
 [dependencies]
 laravel-rust = "=0.3.0"
 # The library is named `subscriptions`; the rename keeps `use subscriptions::...` explicit.
-subscriptions = { package = "laravel-rust-subscriptions", version = "0.1", features = ["postgres"] }
+subscriptions = { package = "laravel-rust-subscriptions", version = "0.2", features = ["postgres"] }
 ```
 
 | Feature | What it adds |
@@ -131,7 +131,8 @@ schedule.command("subscriptions:process").hourly();
 | `SUBSCRIPTIONS_SUSPEND_DAYS` | `30` | Days suspended before expiry |
 | `SUBSCRIPTIONS_CACHE`, `_CACHE_STORE`, `_CACHE_TTL` | on, default store, 300 s | Caching of the catalog and of entitlement facts |
 
-Other settings are fields of `SubscriptionsConfig`, which you set in code:
+Other settings are fields of `SubscriptionsConfig`, which you set in code (most of them can also be
+set per tenant: see [Per-tenant settings](#per-tenant-settings)):
 
 - reminder days: `renewal_reminder_days` `[7, 3, 1]`, `trial_reminder_days` `[3, 1]`,
   `dunning_days` `[0, 3]`
@@ -588,20 +589,156 @@ Every event is also written to the audit trail: `subs.audit(&subscriber)` and
 | `subscriptions:plans [--all]` | The catalog |
 | `subscriptions:prune-usage [--days 400]` | Drop old usage periods |
 
+Every command takes `--scope central|current|tenant:<id>` to work on one owner's records (see
+[Tenancy and scopes](#tenancy-and-scopes)); `subscriptions:process --scope all-tenants` is
+`--tenants`.
+
 ### Tenancy and money integrations
 
-- **`tenancy` feature:**
-  - `Realm::Central` keeps the platform's subscriptions of tenants in the central database, even
-    for calls made inside a tenant.
-  - `Realm::Tenant` keeps a tenant's own plans for its students in the tenant's database. Add
-    `subscriptions::migrations::all()` to the tenant migrations and use `without_migrations()`
-    on the provider.
-  - `process_tenants` runs the job per tenant.
+- **`tenancy` feature:** tenants are subscribers (`tenant.subscriber()`, the `CurrentTenant`
+  resolver, a tenant's type as its audience), and `process_tenants` runs the job inside every
+  tenant. Central and tenant records are covered in [Tenancy and scopes](#tenancy-and-scopes).
 - **`money` feature:**
   - `add_price` rejects unknown currency codes.
   - Prices offer `price.money()`, `compare_at_money()`, `convert(&converter, "USD")` and
     `format(Locale::Ar)`.
   - Invoices offer `invoice.total_money()`, `line_money()` and `verify_totals()`.
+
+## Tenancy and scopes
+
+Every table has a `tenant_id` column (`''` for the central application), and a `Subscriptions`
+service works for one owner, chosen with a `Scope`:
+
+- `Scope::Current` (the default): the current tenant inside a tenant scope, central otherwise;
+- `Scope::Central`: the central application's records, even from inside a tenant's request;
+- `Scope::Tenant(id)` (`Scope::tenant(id)`): that tenant's records, from anywhere.
+
+Every statement of a scoped service filters and writes `tenant_id`, runs inside the scope (on the
+tenant's database with a database per tenant) and caches under the owner, so one process can sell
+the platform's plans to its tenants and each tenant's plans to its students:
+
+```rust,no_run
+# async fn example() -> subscriptions::Result<()> {
+use subscriptions::subscribing::SubscribeOptions;
+use subscriptions::{Scope, Subscriber, Subscriptions};
+
+let subs = Subscriptions::current().await?; // Scope::Current
+let platform = subs.scoped(Scope::Central); // or subs.central()
+
+// Inside a tenant's request: the tenant's own course plan for one of its students...
+let student = Subscriber::new("student", 7);
+subs.subscribe(&student, "course", SubscribeOptions::new()).await?;
+// ...and the plan the tenant itself bought from the platform.
+let tenant = Subscriber::new("tenant", "acme");
+let allowed = platform.can(&tenant, "ai_grading").await;
+
+// From central code (an admin screen, a job): any tenant's records.
+let acme = subs.for_tenant("acme"); // Scope::tenant("acme")
+let plans = acme.catalog().await?.plans;
+# let _ = (allowed, plans);
+# Ok(()) }
+```
+
+`subs.scope()` tells which scope a service works in. The middleware take `.scope(..)` too, so a
+tenant's route can be gated on the plan the tenant bought:
+
+```rust,no_run
+# #[cfg(feature = "tenancy")]
+# fn routes() {
+use subscriptions::Scope;
+use subscriptions::http::{CurrentTenant, RequireFeature};
+# async fn grade() -> &'static str { "" }
+
+# laravel::Application::configure().with_routing(|routing, _| { routing.routes(|route| {
+route
+    .middleware(RequireFeature::new("ai_grading").scope(Scope::Central).resolver(CurrentTenant))
+    .group(|route| {
+        route.post("/grade", grade);
+    });
+# }); });
+# }
+```
+
+It works with every layout of [laravel-rust-tenants](https://crates.io/crates/laravel-rust-tenants)
+(feature `tenancy`):
+
+| Layout | `migrate` (central) | `tenants:migrate` |
+| --- | --- | --- |
+| no tenancy, or one shared database (`TENANCY_ISOLATION=none`, `rls`) | `migrations::central()` | nothing |
+| a database (or schema) per tenant, tenant records only | nothing | `migrations::tenant()` |
+| a database per tenant, central and tenant records | `migrations::central()` | `migrations::tenant()` |
+
+For the tenant side, use `SubscriptionsServiceProvider::new().without_migrations()` and
+`builder.tenant_migrations(subscriptions::migrations::tenant())` on the tenancy provider.
+
+The realms still work and now only pick the default scope: `Realm::Central` defaults to
+`Scope::Central` (on tenancy's central connection, from anywhere), `Realm::Tenant` to
+`Scope::Current` and refuses to run outside a tenant, `Realm::Default` to `Scope::Current`, and
+`Realm::Named` always uses its connection. A `Realm::Central` service can still
+`.for_tenant(id)`, and a `Realm::Tenant` service can still `.central()`.
+
+`subscriptions:process` without options processes the central records; `--tenants` (or
+`--scope all-tenants`) runs it inside every tenant, and `--scope tenant:<id>` for one.
+
+**Upgrading from 0.1.2:** if the platform's subscriptions of its tenants are read inside tenant
+requests with the default realm, set `SUBSCRIPTIONS_REALM=central` (or call `.central()`):
+`Scope::Current` inside a tenant now means that tenant's own records. The migration adds `tenant_id` to every table (`2026_12_17_000006`), turns the unique keys
+into per-owner ones and, on MySQL, narrows `subscriber_type` to 100 characters (the length the
+gate tables already used) so the keys fit in 3072 bytes. In a shared database, existing rows
+become central; run inside a tenant's own database or schema (`tenants:migrate`), the migration
+marks that tenant's existing rows as its own.
+
+## Per-tenant settings
+
+The settings of a scope's owner are layered: `SubscriptionsConfig` (code and `SUBSCRIPTIONS_*`),
+then the central values of the settings providers (group `subscriptions`), then the tenant's
+values, except keys locked centrally. The per-owner keys are `trials_enabled`,
+`default_trial_days`, `grace_days`, `suspend_days`, `renewal_reminder_days`,
+`trial_reminder_days`, `dunning_days`, `auto_renew`, `max_periods`, `invoice_prefix`, `timezone`,
+`locale`, `fallback_plans` and `http` (the denial statuses). A service applies its owner's
+settings to every call: a tenant's trial switch and length, grace and suspension (snapshotted on
+the subscription when it starts or renews), reminders and dunning, invoice numbers and statuses.
+
+```rust,no_run
+# async fn example() -> subscriptions::Result<()> {
+use laravel::Application;
+use serde_json::json;
+use subscriptions::overrides::{CachedSettings, DatabaseSettings};
+use subscriptions::provider::SubscriptionsServiceProvider;
+use subscriptions::{Owner, Scope, Subscriptions, SubscriptionsSettings};
+
+Application::configure().with_providers(|providers| {
+    // Settings are resolved on every call: cache the table (a minute by default).
+    providers.add(
+        SubscriptionsServiceProvider::new().settings(CachedSettings::new(DatabaseSettings::new())),
+    );
+});
+
+// An admin screen: suspension is the platform's call; one tenant gives no trials and ten days
+// of grace.
+let settings = DatabaseSettings::new();
+settings.put(&Owner::Central, "subscriptions", "suspend_days", &json!(14), true).await?;
+let acme = Owner::Tenant("acme".into());
+settings.put(&acme, "subscriptions", "trials_enabled", &json!(false), false).await?;
+settings.put(&acme, "subscriptions", "grace_days", &json!(10), false).await?;
+
+let effective = SubscriptionsSettings::resolve(&Scope::tenant("acme")).await?;
+let same = Subscriptions::current().await?.for_tenant("acme").settings().await?;
+# let _ = (effective, same);
+# Ok(()) }
+```
+
+Providers added later win. Every service call resolves its owner's settings once (nested calls
+reuse them), so wrap database-backed providers in `CachedSettings` and call its `forget(&owner)`
+after an admin changes a value. `DatabaseSettings` reads and writes a spatie/laravel-settings
+compatible `settings` table (`subscriptions::migrations::settings_table()`): in the central
+database with a `tenant:<id>:` group prefix, or in each tenant's own database with a database per
+tenant. `StaticSettings`, `EnvSettings` (`SUBSCRIPTIONS__GRACE_DAYS`,
+`SUBSCRIPTIONS__TENANT_<ID>__GRACE_DAYS`, `SUBSCRIPTIONS__LOCKED__SUSPEND_DAYS`) and
+`CachedSettings` are the other providers; implement `SettingsProvider` for your own source.
+Without any, the default is the tenant's `data.subscriptions` object (feature `tenancy`). A value
+that doesn't parse makes that owner's calls fail with an error naming the key.
+`Subscriptions::builder(config).settings(provider)` does the same outside the provider.
 
 ## Laravel / PHP mapping
 
@@ -630,13 +767,16 @@ Every event is also written to the audit trail: `subs.audit(&subscriber)` and
 cargo test --all-features
 ```
 
-Every integration test runs on SQLite, and also on PostgreSQL when `psql` can reach it.
+Every integration test runs on SQLite, on PostgreSQL when `psql` can reach it, and on MySQL when
+built with the `mysql` feature and given a server. The tenancy tests (feature `tenancy`) run each
+scenario with one shared database and with a database per tenant.
 
 | Variable | Effect |
 | --- | --- |
 | `SUBSCRIPTIONS_TEST_POSTGRES_URL` | The PostgreSQL server (default `postgres://$USER@127.0.0.1:5432`) |
-| `SUBSCRIPTIONS_TEST_STRICT=1` | Fail instead of skipping when PostgreSQL isn't reachable |
-| `SUBSCRIPTIONS_TEST_SKIP_POSTGRES=1` | Run on SQLite only |
+| `SUBSCRIPTIONS_TEST_MYSQL_URL` | The MySQL server (`mysql://user:password@host:3306`) |
+| `SUBSCRIPTIONS_TEST_STRICT=1` | Fail instead of skipping a backend that isn't reachable |
+| `SUBSCRIPTIONS_TEST_SKIP_POSTGRES=1` | Skip PostgreSQL |
 
 ## License
 

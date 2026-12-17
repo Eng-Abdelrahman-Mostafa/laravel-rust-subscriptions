@@ -24,7 +24,9 @@ use crate::model::{
     AuditEntry, Category, Feature, FeatureOverride, FeatureTrial, GatedItem, Invoice, Plan,
     PlanFeature, PlanKind, Price, Subscription, SubscriptionAddon,
 };
+use crate::overrides::{SettingsProvider, SettingsProviders};
 use crate::period::Window;
+use crate::scope::{Owner, Scope};
 use crate::store::Store;
 use crate::subscriber::Subscriber;
 
@@ -278,23 +280,43 @@ type Gateway = Arc<dyn PaymentGateway>;
 
 struct Inner {
     config: Arc<SubscriptionsConfig>,
-    store: Store,
     gateway: Option<Gateway>,
     meters: BTreeMap<String, Arc<dyn Meter>>,
     conditions: BTreeMap<String, Arc<dyn Condition>>,
     audiences: Option<Arc<dyn AudienceResolver>>,
+    settings: SettingsProviders,
 }
 
 /// The subscriptions service. Cheap to clone.
+///
+/// A service works in one [`Scope`]: the realm's default ([`Scope::Current`], or
+/// [`Scope::Central`] for `Realm::Central`), or the one [`scoped`](Self::scoped) chose. Every
+/// method runs entirely in that scope — on its connection, on its owner's rows, with its owner's
+/// [settings](crate::overrides) — so one process can serve the platform's plans (sold to
+/// tenants) and each tenant's plans (sold to its users) side by side.
 #[derive(Clone)]
 pub struct Subscriptions {
     inner: Arc<Inner>,
+    store: Store,
+}
+
+tokio::task_local! {
+    /// The effective configuration of the owner a call works for, set by `enter`.
+    static EFFECTIVE: (Owner, Arc<SubscriptionsConfig>);
+}
+
+/// The effective configuration inside a service call (the owner's settings applied), else `base`.
+pub(crate) fn effective(base: &Arc<SubscriptionsConfig>) -> Arc<SubscriptionsConfig> {
+    EFFECTIVE
+        .try_with(|(_, config)| Arc::clone(config))
+        .unwrap_or_else(|_| Arc::clone(base))
 }
 
 impl std::fmt::Debug for Subscriptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Subscriptions")
             .field("realm", &self.inner.config.realm)
+            .field("scope", self.store.scope())
             .field("meters", &self.inner.meters.keys().collect::<Vec<_>>())
             .field(
                 "conditions",
@@ -311,6 +333,7 @@ pub struct SubscriptionsBuilder {
     meters: BTreeMap<String, Arc<dyn Meter>>,
     conditions: BTreeMap<String, Arc<dyn Condition>>,
     audiences: Option<Arc<dyn AudienceResolver>>,
+    settings: SettingsProviders,
 }
 
 impl std::fmt::Debug for SubscriptionsBuilder {
@@ -354,19 +377,37 @@ impl SubscriptionsBuilder {
         self
     }
 
+    /// Read per-owner settings from `provider` too (after the ones already added, so it wins
+    /// over them). See [`overrides`](crate::overrides). The builder starts with
+    /// [`SettingsProviders::defaults`] (a tenant's `data.subscriptions` with `tenancy`).
+    #[must_use]
+    pub fn settings(mut self, provider: impl SettingsProvider) -> Self {
+        self.settings = self.settings.with(provider);
+        self
+    }
+
+    /// Read per-owner settings from these providers (replacing any added before).
+    #[must_use]
+    pub fn settings_providers(mut self, providers: SettingsProviders) -> Self {
+        self.settings = providers;
+        self
+    }
+
     /// The service.
     #[must_use]
     pub fn build(self) -> Subscriptions {
         let config = Arc::new(self.config);
+        let store = Store::new(Arc::clone(&config));
         Subscriptions {
             inner: Arc::new(Inner {
-                store: Store::new(Arc::clone(&config)),
                 config,
                 gateway: self.gateway,
                 meters: self.meters,
                 conditions: self.conditions,
                 audiences: self.audiences,
+                settings: self.settings,
             }),
+            store,
         }
     }
 }
@@ -381,6 +422,7 @@ impl Subscriptions {
             meters: BTreeMap::new(),
             conditions: BTreeMap::new(),
             audiences: None,
+            settings: SettingsProviders::defaults(),
         }
     }
 
@@ -423,10 +465,115 @@ impl Subscriptions {
         &self.inner.config
     }
 
-    /// The SQL repository.
+    /// The SQL repository, in this service's scope.
     #[must_use]
     pub fn store(&self) -> &Store {
-        &self.inner.store
+        &self.store
+    }
+
+    /// This service in another scope: `subs.scoped(Scope::Central)` works on the central
+    /// application's plans and subscriptions (a platform selling plans to its tenants), even
+    /// inside a tenant request; `subs.scoped(Scope::tenant(7))` on tenant 7's, from anywhere.
+    #[must_use]
+    pub fn scoped(&self, scope: Scope) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            store: self.store.scoped(scope),
+        }
+    }
+
+    /// `self.scoped(Scope::Central)`.
+    #[must_use]
+    pub fn central(&self) -> Self {
+        self.scoped(Scope::Central)
+    }
+
+    /// `self.scoped(Scope::tenant(id))`.
+    #[must_use]
+    pub fn for_tenant(&self, id: impl std::fmt::Display) -> Self {
+        self.scoped(Scope::tenant(id))
+    }
+
+    /// The scope this service works in.
+    #[must_use]
+    pub fn scope(&self) -> &Scope {
+        self.store.scope()
+    }
+
+    /// The effective configuration inside a call (see [`settings`](Self::settings)), the base
+    /// configuration outside one.
+    pub(crate) fn effective_config(&self) -> Arc<SubscriptionsConfig> {
+        effective(&self.inner.config)
+    }
+
+    /// The settings providers.
+    #[must_use]
+    pub fn settings_providers(&self) -> &SettingsProviders {
+        &self.inner.settings
+    }
+
+    /// The effective configuration of this service's owner now: the configuration with the
+    /// owner's settings (central values, then the tenant's unless centrally locked) applied.
+    ///
+    /// # Errors
+    ///
+    /// A provider's error, or an override that doesn't parse (naming the key).
+    pub async fn settings(&self) -> Result<Arc<SubscriptionsConfig>> {
+        self.enter(async move {
+            let owner = self.store.owner();
+            if let Ok(Some(config)) = EFFECTIVE
+                .try_with(|(current, config)| (current == &owner).then(|| Arc::clone(config)))
+            {
+                return Ok(config);
+            }
+            self.resolve_settings(&owner).await
+        })
+        .await
+    }
+
+    async fn resolve_settings(&self, owner: &Owner) -> Result<Arc<SubscriptionsConfig>> {
+        if self.inner.settings.is_empty() {
+            return Ok(Arc::clone(&self.inner.config));
+        }
+        let config =
+            SubscriptionsConfig::resolve_with(&self.inner.config, &self.inner.settings, owner)
+                .await?;
+        Ok(Arc::new(config))
+    }
+
+    /// Run `body` in this service's scope with its owner's effective configuration.
+    pub(crate) fn enter<'a, T: 'a>(
+        &'a self,
+        body: impl Future<Output = Result<T>> + 'a,
+    ) -> impl Future<Output = Result<T>> + 'a {
+        // Boxed before the state machine is built: every public method runs through here, and
+        // nested calls would otherwise nest their whole state machines on the stack.
+        let body = Box::pin(body);
+        async move {
+            let scope = self.store.scope().clone();
+            let owner = scope.owner();
+            let already = EFFECTIVE
+                .try_with(|(current, _)| current == &owner)
+                .unwrap_or(false);
+            let inside = match &scope {
+                Scope::Current => true,
+                #[cfg(feature = "tenancy")]
+                Scope::Central => !tenancy::is_tenant(),
+                #[cfg(not(feature = "tenancy"))]
+                Scope::Central => true,
+                Scope::Tenant(id) => Owner::current().tenant_id() == Some(id.as_str()),
+            };
+            if already && inside {
+                return body.await;
+            }
+            let settings = self.resolve_settings(&owner).await?;
+            let body = EFFECTIVE.scope((owner, settings), body);
+            if inside {
+                body.await
+            } else {
+                Box::pin(scope.run(body)).await?
+            }
+        }
     }
 
     pub(crate) fn gateway(&self) -> Option<&Gateway> {
@@ -443,7 +590,7 @@ impl Subscriptions {
 
     /// The realm's connection.
     pub(crate) async fn connection(&self) -> Result<Connection> {
-        self.inner.store.connection().await
+        self.store.connection().await
     }
 
     /// The current instant (travelable in tests).
@@ -496,7 +643,7 @@ impl Subscriptions {
         Ok(format!(
             "{}:{}",
             self.inner.config.cache.prefix,
-            self.inner.store.realm_key().await?
+            self.store.realm_key().await?
         ))
     }
 
@@ -528,25 +675,28 @@ impl Subscriptions {
     ///
     /// Fails when the database can't be read.
     pub async fn catalog(&self) -> Result<Catalog> {
-        if let Some(cache) = self.cache_store().await {
-            let prefix = self.cache_prefix().await?;
-            let generation = self.generation(&cache, &prefix).await;
-            let key = format!("{prefix}:{generation}:catalog");
-            if let Ok(Some(catalog)) = cache.get::<Catalog>(&key).await {
+        self.enter(async move {
+            if let Some(cache) = self.cache_store().await {
+                let prefix = self.cache_prefix().await?;
+                let generation = self.generation(&cache, &prefix).await;
+                let key = format!("{prefix}:{generation}:catalog");
+                if let Ok(Some(catalog)) = cache.get::<Catalog>(&key).await {
+                    return Ok(catalog);
+                }
+                let catalog = self.load_catalog().await?;
+                if let Err(error) = cache.put(&key, &catalog, self.ttl()).await {
+                    tracing::warn!(%error, "caching the subscriptions catalog failed");
+                }
                 return Ok(catalog);
             }
-            let catalog = self.load_catalog().await?;
-            if let Err(error) = cache.put(&key, &catalog, self.ttl()).await {
-                tracing::warn!(%error, "caching the subscriptions catalog failed");
-            }
-            return Ok(catalog);
-        }
-        self.load_catalog().await
+            self.load_catalog().await
+        })
+        .await
     }
 
     pub(crate) async fn load_catalog(&self) -> Result<Catalog> {
         let connection = self.connection().await?;
-        let store = &self.inner.store;
+        let store = &self.store;
         let plans = store.plans(&connection, false).await?;
         let ids: Vec<i64> = plans.iter().map(|plan| plan.id).collect();
         Ok(Catalog {
@@ -577,7 +727,7 @@ impl Subscriptions {
 
     pub(crate) async fn load_rows(&self, subscriber: &Subscriber) -> Result<SubscriberRows> {
         let connection = self.connection().await?;
-        let store = &self.inner.store;
+        let store = &self.store;
         let subscriptions = store.current_subscriptions(&connection, subscriber).await?;
         let ids: Vec<i64> = subscriptions.iter().map(|s| s.id).collect();
         Ok(SubscriberRows {
@@ -591,6 +741,15 @@ impl Subscriptions {
 
     /// Forget the cached facts of a subscriber. Never fails (invariant I8).
     pub async fn forget_facts(&self, subscriber: &Subscriber) {
+        let _ = self
+            .enter(async move {
+                self.forget_facts_here(subscriber).await;
+                Ok(())
+            })
+            .await;
+    }
+
+    async fn forget_facts_here(&self, subscriber: &Subscriber) {
         let Some(cache) = self.cache_store().await else {
             return;
         };
@@ -607,6 +766,15 @@ impl Subscriptions {
     /// Start a new catalog generation, which invalidates every cached catalog and fact of the
     /// realm. Never fails (invariant I8).
     pub async fn flush_cache(&self) {
+        let _ = self
+            .enter(async move {
+                self.flush_cache_here().await;
+                Ok(())
+            })
+            .await;
+    }
+
+    async fn flush_cache_here(&self) {
         let Some(cache) = self.cache_store().await else {
             return;
         };
@@ -722,8 +890,7 @@ impl Subscriptions {
         actor: Option<&str>,
     ) -> Result<()> {
         let now = Self::now();
-        self.inner
-            .store
+        self.store
             .insert_audit(
                 connection,
                 &AuditEntry {

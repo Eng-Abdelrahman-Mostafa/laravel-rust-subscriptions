@@ -78,6 +78,7 @@ impl Subscriptions {
     /// Fails only when the subscriptions can't be listed; a failing subscription is reported in
     /// [`ProcessReport::errors`] and the others still run.
     pub async fn process(&self, dry_run: bool) -> Result<ProcessReport> {
+        self.enter(async move {
         let mut report = ProcessReport {
             dry_run,
             ..ProcessReport::default()
@@ -105,6 +106,8 @@ impl Subscriptions {
             }
         }
         Ok(report)
+    })
+        .await
     }
 
     async fn process_one(
@@ -272,7 +275,7 @@ impl Subscriptions {
     }
 
     fn renewal_due(&self, subscription: &Subscription, state: &Derived, now: Timestamp) -> bool {
-        self.config().auto_renew
+        self.effective_config().auto_renew
             && subscription.auto_renew
             && subscription.recurring
             && !subscription.comped
@@ -463,7 +466,7 @@ impl Subscriptions {
         dry_run: bool,
         report: &mut ProcessReport,
     ) -> Result<()> {
-        let config = self.config();
+        let config = self.effective_config();
         let mut planned: Option<(EventKind, &str, bool, i32, Json)> = None;
         if state.on_trial
             && let Some(remaining) = state.trial_days_remaining
@@ -565,10 +568,13 @@ impl Subscriptions {
     ///
     /// Fails on a database error.
     pub async fn prune_usage(&self, days: u32) -> Result<u64> {
-        let before = Timestamp::from_second(Self::now().as_second() - i64::from(days) * 86_400)
-            .map_err(|error| crate::SubscriptionError::Invalid(error.to_string()))?;
-        let connection = self.connection().await?;
-        self.store().prune_usage(&connection, before).await
+        self.enter(async move {
+            let before = Timestamp::from_second(Self::now().as_second() - i64::from(days) * 86_400)
+                .map_err(|error| crate::SubscriptionError::Invalid(error.to_string()))?;
+            let connection = self.connection().await?;
+            self.store().prune_usage(&connection, before).await
+        })
+        .await
     }
 }
 
