@@ -66,6 +66,17 @@ pub trait PaymentGateway: Send + Sync {
     async fn charge(&self, invoice: &Invoice) -> Result<ChargeOutcome>;
 }
 
+#[async_trait]
+impl<F, Fut> PaymentGateway for F
+where
+    F: Fn(Invoice) -> Fut + Send + Sync,
+    Fut: Future<Output = Result<ChargeOutcome>> + Send,
+{
+    async fn charge(&self, invoice: &Invoice) -> Result<ChargeOutcome> {
+        self(invoice.clone()).await
+    }
+}
+
 /// Measures a feature's current value for a subscriber (requirement R50): active students this
 /// period, storage bytes. Registered per feature key; used instead of the usage table for `limit`
 /// checks and for metered billing.
@@ -495,7 +506,7 @@ impl Subscriptions {
         match cache.get::<String>(&key).await {
             Ok(Some(generation)) => generation,
             _ => {
-                let generation = Self::now().as_nanosecond().to_string();
+                let generation = fresh_generation();
                 if let Err(error) = cache
                     .put(
                         &key,
@@ -603,7 +614,7 @@ impl Subscriptions {
             return;
         };
         let key = format!("{prefix}:generation");
-        let generation = format!("{}-{}", Self::now().as_nanosecond(), std::process::id());
+        let generation = fresh_generation();
         if let Err(error) = cache
             .put(
                 &key,
@@ -782,4 +793,15 @@ impl Subscriptions {
         self.flush(outbox).await;
         Ok(value)
     }
+}
+
+/// A generation token that is new on every call: the real clock (not the application's, which
+/// tests freeze), the process and a counter.
+fn fresh_generation() -> String {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{nanos:x}-{:x}-{count:x}", std::process::id())
 }

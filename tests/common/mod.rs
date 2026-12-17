@@ -11,6 +11,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use laravel::Application;
+use laravel::foundation::ApplicationBuilder;
 use laravel::time::Timestamp;
 use subscriptions::{Subscriptions, SubscriptionsBuilder, SubscriptionsConfig};
 
@@ -86,6 +87,16 @@ fn database_name(label: &str) -> String {
 
 /// A test application for `backend` with `config` as the subscriptions configuration.
 pub fn app(backend: Backend, label: &str, config: SubscriptionsConfig) -> (Application, String) {
+    app_with(backend, label, config, |builder| builder)
+}
+
+/// Like [`app`], customizing the builder (events, routes, providers).
+pub fn app_with(
+    backend: Backend,
+    label: &str,
+    config: SubscriptionsConfig,
+    customize: impl FnOnce(ApplicationBuilder) -> ApplicationBuilder,
+) -> (Application, String) {
     let database = database_name(label);
     let (connection, url) = match backend {
         Backend::Sqlite => {
@@ -115,9 +126,8 @@ pub fn app(backend: Backend, label: &str, config: SubscriptionsConfig) -> (Appli
         ])
         .with_config(move |settings, _| {
             settings.set(config.clone());
-        })
-        .create();
-    (app, database)
+        });
+    (customize(app).create(), database)
 }
 
 /// Drop the test database.
@@ -194,4 +204,114 @@ pub fn at(text: &str) -> Timestamp {
 /// The current test time.
 pub fn now() -> Timestamp {
     laravel::now().timestamp()
+}
+
+/// The catalog most tests use (prices in EGP minor units):
+///
+/// | feature | kind | basic | pro |
+/// |---|---|---|---|
+/// | `reports` | boolean, locked teaser, upsell `pro` | – | yes |
+/// | `students` | limit | 10 | 100 |
+/// | `ai_credits` | consumable, monthly, thresholds 80/100 | 5 | 50, allow and bill at 2 |
+/// | `storage` | metered at 1 per unit | – | yes |
+/// | `support` | always available | – | – |
+/// | `beta` | boolean, hidden | – | – |
+///
+/// `basic`: 500 EGP (and 50 USD) a month, 7-day trial. `pro`: 1000 EGP a month, 14-day trial.
+/// `seats`: an add-on at 100 EGP a month adding 20 `students` per unit. Plans are for tenants,
+/// every audience.
+pub async fn seed(subs: &Subscriptions) {
+    use subscriptions::model::{
+        Display, Feature, FeatureKind, IntervalUnit, Overage, Plan, PlanFeature, Price, ResetPeriod,
+    };
+
+    subs.define_feature(
+        Feature::new("reports", FeatureKind::Boolean)
+            .name("en", "Reports")
+            .display(Display::LockedTeaser)
+            .upsell("pro"),
+    )
+    .await
+    .unwrap();
+    subs.define_feature(Feature::new("students", FeatureKind::Limit).name("en", "Students"))
+        .await
+        .unwrap();
+    subs.define_feature(
+        Feature::new("ai_credits", FeatureKind::Consumable)
+            .reset(ResetPeriod::Monthly)
+            .thresholds([80, 100])
+            .display(Display::VisibleDisabled),
+    )
+    .await
+    .unwrap();
+    subs.define_feature(Feature::new("storage", FeatureKind::Metered).unit("GB"))
+        .await
+        .unwrap();
+    subs.define_feature(Feature::new("support", FeatureKind::Boolean).always_available())
+        .await
+        .unwrap();
+    subs.define_feature(Feature::new("beta", FeatureKind::Boolean)).await.unwrap();
+
+    subs.create_plan(
+        Plan::new("basic")
+            .name("en", "Basic")
+            .for_types(["tenant"])
+            .all_audiences()
+            .trial_days(7),
+    )
+    .await
+    .unwrap();
+    subs.add_price("basic", Price::recurring(500, "EGP", IntervalUnit::Month, 1).default_price())
+        .await
+        .unwrap();
+    subs.add_price("basic", Price::recurring(50, "USD", IntervalUnit::Month, 1))
+        .await
+        .unwrap();
+    subs.set_plan_feature("basic", "students", PlanFeature::limit(10)).await.unwrap();
+    subs.set_plan_feature("basic", "ai_credits", PlanFeature::limit(5)).await.unwrap();
+
+    subs.create_plan(
+        Plan::new("pro")
+            .name("en", "Pro")
+            .for_types(["tenant"])
+            .all_audiences()
+            .trial_days(14),
+    )
+    .await
+    .unwrap();
+    subs.add_price("pro", Price::recurring(1000, "EGP", IntervalUnit::Month, 1).default_price())
+        .await
+        .unwrap();
+    subs.set_plan_feature("pro", "reports", PlanFeature::enabled()).await.unwrap();
+    subs.set_plan_feature("pro", "students", PlanFeature::limit(100)).await.unwrap();
+    subs.set_plan_feature(
+        "pro",
+        "ai_credits",
+        PlanFeature::limit(50).overage(Overage::AllowAndBill).unit_price(2),
+    )
+    .await
+    .unwrap();
+    subs.set_plan_feature("pro", "storage", PlanFeature::enabled().unit_price(1))
+        .await
+        .unwrap();
+
+    subs.create_plan(Plan::new("seats").addon().name("en", "Seats").for_types(["tenant"]).all_audiences())
+        .await
+        .unwrap();
+    subs.add_price("seats", Price::recurring(100, "EGP", IntervalUnit::Month, 1).default_price())
+        .await
+        .unwrap();
+    subs.set_plan_feature("seats", "students", PlanFeature::limit(20)).await.unwrap();
+}
+
+/// A tenant subscriber.
+pub fn tenant(id: i64) -> subscriptions::Subscriber {
+    subscriptions::Subscriber::new("tenant", id)
+}
+
+/// The audit trail event names of a subscriber, oldest first.
+pub async fn trail(subs: &Subscriptions, subscriber: &subscriptions::Subscriber) -> Vec<String> {
+    let mut entries = subs.audit(subscriber).await.unwrap();
+    entries.sort_by_key(|e| e.id);
+    entries.into_iter().map(|e| e.event).collect()
 }

@@ -508,7 +508,8 @@ impl Subscriptions {
                 && plan.owner.as_ref().is_none_or(|owner| owner == subscriber)
         } else {
             let audiences = self.audiences_of(subscriber).await;
-            Self::offered(plan, subscriber, &audiences, held, kind, true)
+            // Not `listing`: an unlisted plan can be bought through a direct link.
+            Self::offered(plan, subscriber, &audiences, held, kind, false)
         };
         let _ = catalog;
         if available {
@@ -537,11 +538,15 @@ impl Subscriptions {
         options: SubscribeOptions,
     ) -> Result<Subscribed> {
         let catalog = self.load_catalog().await?;
-        let plan = catalog
-            .plan(plan)
-            .or_else(|| catalog.latest(plan))
-            .cloned()
-            .ok_or_else(|| SubscriptionError::PlanNotFound(plan.to_owned()))?;
+        // A family name (or the key of its first version) means its newest version; an
+        // operator assigning a plan may name an exact older version.
+        let plan = if options.assign {
+            catalog.plan(plan).or_else(|| catalog.latest(plan))
+        } else {
+            catalog.latest(plan)
+        }
+        .cloned()
+        .ok_or_else(|| SubscriptionError::PlanNotFound(plan.to_owned()))?;
         self.ensure_offered(
             &catalog,
             &plan,
@@ -965,10 +970,12 @@ impl Subscriptions {
         options: ChangeOptions,
     ) -> Result<PlanChange> {
         let catalog = self.load_catalog().await?;
-        let new_plan = catalog
-            .plan(plan)
-            .or_else(|| catalog.latest(plan))
-            .cloned()
+        let new_plan = if options.assign {
+            catalog.plan(plan).or_else(|| catalog.latest(plan))
+        } else {
+            catalog.latest(plan)
+        }
+        .cloned()
             .ok_or_else(|| SubscriptionError::PlanNotFound(plan.to_owned()))?;
         let (change, to_charge) = self
             .write(async |connection, outbox| {
@@ -1641,8 +1648,7 @@ impl Subscriptions {
     ) -> Result<SubscriptionView> {
         let catalog = self.load_catalog().await?;
         let plan = catalog
-            .plan(addon)
-            .or_else(|| catalog.latest(addon))
+            .latest(addon)
             .cloned()
             .ok_or_else(|| SubscriptionError::PlanNotFound(addon.to_owned()))?;
         let quantity = quantity.max(1);
