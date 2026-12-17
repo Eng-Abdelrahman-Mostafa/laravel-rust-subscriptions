@@ -213,7 +213,7 @@ async fn enter_tenant<F: Future>(id: &str, future: F) -> Result<F::Output> {
         .find(&tenant_id)
         .await?
         .ok_or_else(|| SubscriptionError::Invalid(format!("tenant {id} doesn't exist")))?;
-    Ok(tenancy.run(tenant, future).await?)
+    tenancy.run(tenant, future).await
 }
 
 #[cfg(not(feature = "tenancy"))]

@@ -123,6 +123,10 @@ impl Default for HttpConfig {
     }
 }
 
+/// The per-owner settings of the package: the same fields as [`SubscriptionsConfig`], resolved for
+/// an owner with [`SubscriptionsConfig::resolve`] (`SubscriptionsSettings::resolve(&scope)`).
+pub type SubscriptionsSettings = SubscriptionsConfig;
+
 /// The configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -239,6 +243,56 @@ impl SubscriptionsConfig {
             config.cache.enabled = enabled;
         }
         config
+    }
+
+    /// The effective settings of `scope`'s owner: the application's configuration section (or the
+    /// defaults outside an application), then the central values of the registered
+    /// [`SettingsProviders`](crate::overrides::SettingsProviders), then (for a tenant) the
+    /// tenant's values except centrally locked keys. A service applies the same settings to
+    /// every call it runs in that scope.
+    ///
+    /// # Errors
+    ///
+    /// A provider's error, or [`SubscriptionError::Invalid`](crate::SubscriptionError::Invalid)
+    /// naming a stored value that doesn't parse.
+    pub async fn resolve(scope: &crate::Scope) -> crate::Result<SubscriptionsConfig> {
+        use crate::overrides::SettingsProviders;
+
+        let (config, providers) = if laravel::context::Context::current().is_some() {
+            let config = laravel::config()
+                .get::<SubscriptionsConfig>()
+                .cloned()
+                .unwrap_or_default();
+            let providers = match laravel::container::resolve::<SettingsProviders>().await {
+                Ok(providers) => (*providers).clone(),
+                Err(_) => SettingsProviders::defaults(),
+            };
+            (config, providers)
+        } else {
+            (
+                SubscriptionsConfig::default(),
+                SettingsProviders::defaults(),
+            )
+        };
+        Self::resolve_with(&config, &providers, &scope.owner()).await
+    }
+
+    /// The effective settings of `owner` from an explicit configuration and providers.
+    ///
+    /// # Errors
+    ///
+    /// As [`resolve`](Self::resolve).
+    pub async fn resolve_with(
+        config: &SubscriptionsConfig,
+        providers: &crate::overrides::SettingsProviders,
+        owner: &crate::Owner,
+    ) -> crate::Result<SubscriptionsConfig> {
+        let mut config = config.clone();
+        let overrides = providers.resolve(owner, crate::overrides::GROUP).await?;
+        if !overrides.is_empty() {
+            config.apply(&overrides)?;
+        }
+        Ok(config)
     }
 
     /// Apply per-owner overrides (a JSON object from the [settings providers](crate::overrides)):

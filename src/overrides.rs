@@ -120,6 +120,16 @@ impl SettingsProviders {
         self
     }
 
+    /// The providers an application gets when it registers none: [`TenantDataSettings`] with
+    /// the `tenancy` feature (a tenant's `data.<group>`), nothing otherwise.
+    #[must_use]
+    pub fn defaults() -> SettingsProviders {
+        #[cfg(feature = "tenancy")]
+        return SettingsProviders::new().with(TenantDataSettings::new());
+        #[cfg(not(feature = "tenancy"))]
+        return SettingsProviders::new();
+    }
+
     /// Whether there are none.
     #[must_use]
     pub fn is_empty(&self) -> bool {

@@ -378,7 +378,8 @@ impl SubscriptionsBuilder {
     }
 
     /// Read per-owner settings from `provider` too (after the ones already added, so it wins
-    /// over them). See [`overrides`](crate::overrides).
+    /// over them). See [`overrides`](crate::overrides). The builder starts with
+    /// [`SettingsProviders::defaults`] (a tenant's `data.subscriptions` with `tenancy`).
     #[must_use]
     pub fn settings(mut self, provider: impl SettingsProvider) -> Self {
         self.settings = self.settings.with(provider);
@@ -421,7 +422,7 @@ impl Subscriptions {
             meters: BTreeMap::new(),
             conditions: BTreeMap::new(),
             audiences: None,
-            settings: SettingsProviders::new(),
+            settings: SettingsProviders::defaults(),
         }
     }
 
@@ -534,16 +535,9 @@ impl Subscriptions {
         if self.inner.settings.is_empty() {
             return Ok(Arc::clone(&self.inner.config));
         }
-        let overrides = self
-            .inner
-            .settings
-            .resolve(owner, crate::overrides::GROUP)
-            .await?;
-        if overrides.is_empty() {
-            return Ok(Arc::clone(&self.inner.config));
-        }
-        let mut config = (*self.inner.config).clone();
-        config.apply(&overrides)?;
+        let config =
+            SubscriptionsConfig::resolve_with(&self.inner.config, &self.inner.settings, owner)
+                .await?;
         Ok(Arc::new(config))
     }
 

@@ -42,6 +42,29 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             .await?;
     }
 
+    // MySQL caps an index at 3072 bytes (768 utf8mb4 characters): three 255-character columns
+    // plus `tenant_id` don't fit, so the subscriber type gets the 100 characters the gate tables
+    // already give it. A stored type longer than that makes this migration fail.
+    if matches!(
+        tx.driver(),
+        laravel::db::Driver::MySql | laravel::db::Driver::MariaDb
+    ) {
+        for name in [
+            "subscriptions",
+            "trials",
+            "feature_trials",
+            "usage",
+            "usage_records",
+        ] {
+            let table = crate::sql::quote(tx.driver(), &t(name))?;
+            tx.query(laravel::db::AssertSqlSafe(format!(
+                "ALTER TABLE {table} MODIFY `subscriber_type` VARCHAR(100) NOT NULL"
+            )))
+            .update()
+            .await?;
+        }
+    }
+
     // Named composite unique keys: (table, old name, columns).
     let composite: [(&str, &str, &[&str]); 6] = [
         (

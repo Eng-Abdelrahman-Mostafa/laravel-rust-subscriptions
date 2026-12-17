@@ -34,7 +34,7 @@ pub mod subscribing;
 #[doc = include_str!("../README.md")]
 pub struct ReadmeDoctests;
 
-pub use config::{Realm, SubscriptionsConfig};
+pub use config::{Realm, SubscriptionsConfig, SubscriptionsSettings};
 pub use error::{Result, SubscriptionError};
 pub use scope::{Owner, Scope};
 pub use service::{Catalog, ChargeOutcome, Subscriptions, SubscriptionsBuilder};

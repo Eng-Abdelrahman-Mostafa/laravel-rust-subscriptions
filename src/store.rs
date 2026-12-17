@@ -84,24 +84,31 @@ impl Store {
         &self.config
     }
 
-    /// The connection of the configured realm. Call it inside the scope (the service does): with
-    /// `Realm::Default`, the default connection is the scope's.
+    /// The connection of the store's scope. The service calls it inside the scope, where the
+    /// default connection is the scope's (the tenant's database with database isolation).
+    /// `Realm::Named` always uses its connection; the central owner of a `Realm::Central` store
+    /// uses tenancy's central connection, so it works from inside a tenant scope too.
     ///
     /// # Errors
     ///
-    /// Fails when the connection isn't configured, or for `Realm::Tenant` outside a tenant scope.
+    /// Fails when the connection isn't configured, or for `Realm::Tenant` in
+    /// [`Scope::Current`] outside a tenant scope.
     pub async fn connection(&self) -> Result<Connection> {
         match &self.config.realm {
             Realm::Default => laravel::db::default_connection(),
             Realm::Named(name) => laravel::db::connection(name),
             #[cfg(feature = "tenancy")]
-            Realm::Central => match tenancy::Tenancy::current_instance().await {
-                Ok(tenancy) => tenancy.central_db(),
-                Err(_) => laravel::db::default_connection(),
-            },
+            Realm::Central => {
+                if self.owner().is_central()
+                    && let Ok(tenancy) = tenancy::Tenancy::current_instance().await
+                {
+                    return tenancy.central_db();
+                }
+                laravel::db::default_connection()
+            }
             #[cfg(feature = "tenancy")]
             Realm::Tenant => {
-                if !tenancy::is_tenant() {
+                if matches!(self.scope, Scope::Current) && !tenancy::is_tenant() {
                     return Err(SubscriptionError::Config(
                         "the tenant realm needs a current tenant".into(),
                     )
