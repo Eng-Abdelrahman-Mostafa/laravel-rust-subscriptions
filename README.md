@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Eng-Abdelrahman-Mostafa/laravel-rust-subscriptions/main/assets/cover.png" alt="laravel-rust-subscriptions cover" width="640">
+</p>
+
 # laravel-rust-subscriptions
 
 [![crates.io](https://img.shields.io/crates/v/laravel-rust-subscriptions.svg)](https://crates.io/crates/laravel-rust-subscriptions)
@@ -5,10 +9,22 @@
 [![CI](https://github.com/Eng-Abdelrahman-Mostafa/laravel-rust-subscriptions/actions/workflows/ci.yml/badge.svg)](https://github.com/Eng-Abdelrahman-Mostafa/laravel-rust-subscriptions/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Plans, quotas, feature gating, trials, billing and content access for
-[Laravel Rust](https://crates.io/crates/laravel-rust) applications.
+## Support
+
+laravel-rust-subscriptions is free and MIT-licensed. If it saves you time, you can support its development:
+
+<p>
+  <a href="https://mostafawave675.gumroad.com/l/rpveec"><img alt="One-time support on Gumroad" src="https://img.shields.io/badge/One--time_support-Pay_what_you_want-ff90e8?style=for-the-badge&logo=gumroad&logoColor=black"></a>
+  <a href="https://mostafawave675.gumroad.com/l/isrfm"><img alt="Monthly sponsorship on Gumroad" src="https://img.shields.io/badge/Monthly_sponsor-From_%245%2Fmonth-ff90e8?style=for-the-badge&logo=gumroad&logoColor=black"></a>
+</p>
+
+- [One-time contribution](https://mostafawave675.gumroad.com/l/rpveec): pay what you want.
+- [Monthly sponsorship](https://mostafawave675.gumroad.com/l/isrfm): Supporter $5, Backer $15 or Sponsor $50 a month.
 
 ## Overview
+
+Plans, quotas, feature gating, trials, billing and content access for
+[Laravel Rust](https://crates.io/crates/laravel-rust) applications.
 
 `subscriptions` answers three questions for any subscriber (a tenant, a user, a student, a team):
 
