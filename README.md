@@ -1,5 +1,10 @@
 # laravel-rust-subscriptions
 
+[![crates.io](https://img.shields.io/crates/v/laravel-rust-subscriptions.svg)](https://crates.io/crates/laravel-rust-subscriptions)
+[![docs.rs](https://img.shields.io/docsrs/laravel-rust-subscriptions)](https://docs.rs/laravel-rust-subscriptions)
+[![CI](https://github.com/Eng-Abdelrahman-Mostafa/laravel-rust-subscriptions/actions/workflows/ci.yml/badge.svg)](https://github.com/Eng-Abdelrahman-Mostafa/laravel-rust-subscriptions/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Plans, quotas, feature gating, trials, billing and content access for
 [Laravel Rust](https://crates.io/crates/laravel-rust) applications.
 
@@ -34,7 +39,7 @@ Main points:
   transaction.
 - Supports PostgreSQL, SQLite and MySQL.
 - Optional integrations with `laravel-rust-tenants` (tenants as subscribers, tenant types as
-  audiences, central and per-tenant realms) and with the money crate (currencies and
+  audiences, central and per-tenant realms) and with [`laravel-rust-moneyable`](https://crates.io/crates/laravel-rust-moneyable) (currencies and
   `Money`-typed prices and invoices).
 
 ## Install
@@ -42,14 +47,15 @@ Main points:
 ```toml
 [dependencies]
 laravel-rust = "=0.3.0"
-laravel-rust-subscriptions = { version = "0.1", features = ["postgres"] }
+# The library is named `subscriptions`; the rename keeps `use subscriptions::...` explicit.
+subscriptions = { package = "laravel-rust-subscriptions", version = "0.1", features = ["postgres"] }
 ```
 
 | Feature | What it adds |
 | --- | --- |
 | `postgres` (default), `sqlite`, `mysql` | Database drivers |
 | `tenancy` | `laravel-rust-tenants` 0.4: tenants as subscribers, realms, `process_tenants` |
-| `money` | The money crate: currency validation and `Money`-typed prices and invoices |
+| `money` | `laravel-rust-moneyable` 0.1: currency validation and `Money`-typed prices and invoices |
 
 Register the provider. It adds the service, the migrations and the console commands:
 

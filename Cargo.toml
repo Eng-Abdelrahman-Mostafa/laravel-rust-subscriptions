@@ -8,6 +8,7 @@ license = "MIT"
 authors = ["Eng-Abdelrahman-Mostafa"]
 readme = "README.md"
 repository = "https://github.com/Eng-Abdelrahman-Mostafa/laravel-rust-subscriptions"
+documentation = "https://docs.rs/laravel-rust-subscriptions"
 keywords = ["laravel", "subscriptions", "saas", "billing", "entitlements"]
 categories = ["web-programming", "database"]
 include = ["src/**", "database/**", "build.rs", "Cargo.toml", "README.md", "LICENSE", "CHANGELOG.md"]
@@ -23,7 +24,7 @@ sqlite = ["laravel-rust/database-sqlite", "tenancy?/sqlite", "money?/sqlite"]
 # Tenants as subscribers, central/tenant realms (laravel-rust-tenants).
 tenancy = ["dep:tenancy"]
 # Prices and invoices as exact `money::Money`, currency validation and conversion
-# (laravel-rust-money).
+# (laravel-rust-moneyable).
 money = ["dep:money"]
 
 [dependencies]
@@ -34,7 +35,7 @@ laravel_database = { package = "laravel-rust-database", version = "=0.3.0", defa
 # `user_id` (the signed-in user of a request whatever its type) isn't re-exported by the facade.
 laravel_http = { package = "laravel-rust-http", version = "=0.3.0", default-features = false, features = ["database"] }
 tenancy = { package = "laravel-rust-tenants", version = "0.4", default-features = false, optional = true }
-money = { package = "laravel-rust-money", version = "0.1", path = "../laravel-rust-money", default-features = false, optional = true }
+money = { package = "laravel-rust-moneyable", version = "0.1", default-features = false, optional = true }
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

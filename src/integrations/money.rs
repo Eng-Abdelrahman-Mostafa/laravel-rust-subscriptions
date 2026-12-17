@@ -1,4 +1,4 @@
-//! Exact money (`money` feature, the `laravel-rust-money` package).
+//! Exact money (`money` feature, the `laravel-rust-moneyable` package).
 //!
 //! Amounts in this package are integer minor units with an ISO currency code, the same
 //! representation as `money::Money`, so the conversion is lossless. With the feature on, prices

@@ -2079,8 +2079,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "laravel-rust-money"
+name = "laravel-rust-moneyable"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6ad87a0e2d638fe524b432fa3e7e0269bc82cc268691eb3c1dddbb4fb54e761"
 dependencies = [
  "async-trait",
  "bigdecimal",
@@ -2241,7 +2243,7 @@ dependencies = [
  "laravel-rust",
  "laravel-rust-database",
  "laravel-rust-http",
- "laravel-rust-money",
+ "laravel-rust-moneyable",
  "laravel-rust-tenants",
  "serde",
  "serde_json",
@@ -2252,9 +2254,9 @@ dependencies = [
 
 [[package]]
 name = "laravel-rust-tenants"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2148b942bf26c12ebb87525228ff09a1a1ad9706ae64024f9f9c8951db1cce4e"
+checksum = "c1b0a7c7e65b5381850d5722823850157ce805eb24412b4c3c3ca292a360dae5"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
